@@ -1470,7 +1470,13 @@ export function validateSessionTimelineState(value, logFacts, options = {}) {
   let lastSuccessfulRunIndex
   for (const settlement of publications) {
     selectedRun = selectSettlementRun(selectedRun, settlement, value.scope, value.runSelectionFrontier, executable)
-    if (successfulTimelineRun(settlementRun(settlement, executable))) {
+    // A settlement whose publication payload was pruned keeps its index but carries no
+    // journal and no derived run, so it cannot certify success. The run reconstruction
+    // below still finds one through `executableCalls`, which is why the payload has to
+    // be checked here rather than only in `successfulTimelineRun`.
+    const certifies = settlement.publication.journal !== undefined
+      || settlement.publication.derived !== undefined
+    if (certifies && successfulTimelineRun(settlementRun(settlement, executable))) {
       lastSuccessfulRunIndex = Math.max(lastSuccessfulRunIndex ?? -1, settlement.publication.index)
     }
   }
@@ -1479,7 +1485,18 @@ export function validateSessionTimelineState(value, logFacts, options = {}) {
     && settlementRun(settlement, executable)?.callSeq === selectedRun.callSeq))
   requireFact(selectedRun === undefined ? value.latestRun === undefined && value.editableRun === undefined
     : deepEqualJson(value.latestRun ?? null, selectedRun) && deepEqualJson(value.editableRun ?? null, selectedRun))
-  requireFact(value.lastSuccessfulRunIndex === lastSuccessfulRunIndex
+  // When every certifying settlement has been pruned the retained set proves nothing
+  // either way. The fold recorded this index while the settlement still carried its
+  // journal, and the retention summary is the only surviving record that it existed, so
+  // the recorded value is accepted as long as the summary can account for it. Without
+  // this a checkpoint becomes permanently unadmittable the first time it prunes.
+  const recertified = lastSuccessfulRunIndex !== undefined
+  const adoptedFromSummary = !recertified && value.lastSuccessfulRunIndex !== undefined
+    && value.retentionSummary !== undefined
+    && value.lastSuccessfulRunIndex <= value.retentionSummary.toSeq
+  requireFact((recertified
+    ? value.lastSuccessfulRunIndex === lastSuccessfulRunIndex
+    : value.lastSuccessfulRunIndex === undefined || adoptedFromSummary)
     && optional(value.unavailableResultSeq, isCanonicalSequence))
   requireFact(optional(value.unavailableResultReason, reason => isRecord(reason)
     && isCanonicalSequence(reason.seq) && typeof reason.reason === 'string'))

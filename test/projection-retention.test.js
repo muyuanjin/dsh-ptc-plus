@@ -482,3 +482,42 @@ test('an edit refolds the settlement its summary describes and refuses a disagre
   // A caller without events gets no run and no disagreement claim.
   assert.deepEqual(refoldEditableSettlement(undefined, summary), { run: undefined, mismatch: false })
 })
+test('a summary commits its chain in result order, whatever order the drops arrive in', async () => {
+  const { extendSummary, chainOfEntries } = await import('../internal/projection-retention.js')
+  const entry = resultSeq => ({ resultSeq, callSeq: resultSeq + 1000, argumentsDigest: 'a'.repeat(64) })
+  const first = extendSummary(undefined, [entry(30), entry(10)])
+  assert.deepEqual(first.entries.map(record => record.resultSeq), [10, 30])
+  assert.equal(first.chainDigest, chainOfEntries(first.entries),
+    'the recorded chain is the chain of its own records')
+  // A drop that lands inside the committed window cannot extend the chain: the same
+  // records in the same order must commit the same digest admission recomputes.
+  const second = extendSummary(first, [entry(20)])
+  assert.deepEqual(second.entries.map(record => record.resultSeq), [10, 20, 30])
+  assert.equal(second.chainDigest, chainOfEntries(second.entries),
+    'an interleaved drop re-commits the chain over the sorted records')
+  // Drops that continue the tail keep extending incrementally.
+  const third = extendSummary(second, [entry(40)])
+  assert.equal(third.chainDigest, chainOfEntries(third.entries))
+})
+
+test('a recorded successful run that only the summary can account for still admits', () => {
+  // Pruning drops a folded settlement's publication payload but keeps its index, so no
+  // retained settlement can certify the run the fold recorded. The retention summary is
+  // the surviving record of how far the dropped window reached: an index inside it is
+  // admissible, an index past it is not.
+  const events = []
+  for (let index = 0; index < 12; index += 1) {
+    const id = `summary-accounted-${index}`
+    events.push(call(`return ${index}`, id), result(id))
+  }
+  const state = fold(events)
+  const summary = state.retentionSummary
+  assert.ok(summary !== undefined, 'the cluster window folded the older cells')
+  const recorded = JSON.parse(JSON.stringify(state))
+  recorded.lastSuccessfulRunIndex = summary.toSeq
+  validateSessionTimelineState(recorded)
+  const beyond = JSON.parse(JSON.stringify(state))
+  beyond.lastSuccessfulRunIndex = summary.toSeq + 1000
+  assert.throws(() => validateSessionTimelineState(beyond), /checkpoint/u,
+    'an index past the recorded window is still refused')
+})

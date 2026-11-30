@@ -201,15 +201,35 @@ export function extendSummary(previous, entries) {
   let count = previous?.count ?? 0
   let fromSeq = previous?.fromSeq
   let toSeq = previous?.toSeq
-  for (const entry of entries) {
-    const record = chainEntry(entry)
-    records.push(record)
-    chain = digestOf({ chain, entry: record })
-    count += 1
-    fromSeq = fromSeq === undefined ? entry.resultSeq : Math.min(fromSeq, entry.resultSeq)
-    toSeq = toSeq === undefined ? entry.resultSeq : Math.max(toSeq, entry.resultSeq)
-  }
+  // The chain is committed in result order, the same order `chainOfEntries` walks when
+  // admission recomputes it. Accumulating in arrival order and sorting afterwards left
+  // the two sides disagreeing whenever a drop arrived out of sequence.
+  for (const entry of entries) records.push(chainEntry(entry))
   records.sort((left, right) => left.resultSeq - right.resultSeq)
+  const continuesTail = previous === undefined || previous === null
+    || Math.min(...entries.map(entry => entry.resultSeq)) > (previous.toSeq ?? -Infinity)
+  if (continuesTail) {
+    // Drops that all land past the recorded tail extend the chain in place.
+    for (const record of records.slice(previous?.entries?.length ?? 0)) {
+      chain = digestOf({ chain, entry: record })
+      count += 1
+      fromSeq = fromSeq === undefined ? record.resultSeq : Math.min(fromSeq, record.resultSeq)
+      toSeq = toSeq === undefined ? record.resultSeq : Math.max(toSeq, record.resultSeq)
+    }
+  } else {
+    // A drop that lands inside the committed window re-commits the whole chain, because
+    // no prefix of it can stay valid once a record is inserted before its successor.
+    chain = EMPTY_CHAIN
+    count = 0
+    fromSeq = undefined
+    toSeq = undefined
+    for (const record of records) {
+      chain = digestOf({ chain, entry: record })
+      count += 1
+      fromSeq = fromSeq === undefined ? record.resultSeq : Math.min(fromSeq, record.resultSeq)
+      toSeq = toSeq === undefined ? record.resultSeq : Math.max(toSeq, record.resultSeq)
+    }
+  }
   return { fromSeq, toSeq, count, chainDigest: chain, entries: records }
 }
 

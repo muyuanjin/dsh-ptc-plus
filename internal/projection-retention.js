@@ -246,13 +246,38 @@ export function summaryRecordOf(summary, resultSeq) {
   return summary.entries.find(record => record?.resultSeq === resultSeq)
 }
 
-/** Payload bytes a settlement still retains, used to decide pruning. */
-export function settlementBytes(settlement) {
+// Pruning asks for the size of the same payloads repeatedly. A settlement is replaced
+// whenever one of its parts changes, but normalized and publication usually survive that
+// replacement by identity, so each part is measured once instead of re-serialized on
+// every decision.
+const SETTLEMENT_BYTES = new WeakMap()
+const NORMALIZED_BYTES = new WeakMap()
+const PUBLICATION_BYTES = new WeakMap()
+
+function partBytes(cache, part) {
+  if (part === null || typeof part !== 'object') return byteLength(part)
+  const remembered = cache.get(part)
+  if (remembered !== undefined) return remembered
+  const bytes = byteLength(part)
+  cache.set(part, bytes)
+  return bytes
+}
+
+function computeSettlementBytes(settlement) {
   let bytes = 0
   const args = settlement?.call?.data?.arguments
   if (typeof args === 'string') bytes += byteLength(args)
-  const normalized = settlement?.normalized
-  if (normalized !== undefined) bytes += byteLength(normalized)
-  if (settlement?.publication !== undefined) bytes += byteLength(settlement.publication)
+  if (settlement?.normalized !== undefined) bytes += partBytes(NORMALIZED_BYTES, settlement.normalized)
+  if (settlement?.publication !== undefined) bytes += partBytes(PUBLICATION_BYTES, settlement.publication)
+  return bytes
+}
+
+/** Payload bytes a settlement still retains, used to decide pruning. */
+export function settlementBytes(settlement) {
+  if (settlement === null || typeof settlement !== 'object') return computeSettlementBytes(settlement)
+  const remembered = SETTLEMENT_BYTES.get(settlement)
+  if (remembered !== undefined) return remembered
+  const bytes = computeSettlementBytes(settlement)
+  SETTLEMENT_BYTES.set(settlement, bytes)
   return bytes
 }

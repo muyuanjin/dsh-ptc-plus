@@ -532,9 +532,30 @@ function timelineDerivedRun(call, result, eventIndex, derived) {
   })
 }
 
-function successfulTimelineRun(run) {
-  // A pruned settlement yields no run, so it cannot certify success either.
-  return run?.journal?.completion?.kind === 'return' && run.journal.status !== 'noop'
+function publishedRevision(publication) {
+  if (publication.postEdit?.derived?.unexecuted === true || publication.derived?.unexecuted === true) return undefined
+  return publication.postEdit?.derived ?? publication.derived
+}
+
+function successfulPublicationIndex(publication) {
+  if (publication === undefined) return undefined
+  const revision = publishedRevision(publication)
+  const journal = revision === undefined ? publication.journal : revision.journal
+  return journal?.completion?.kind === 'return' && journal.status !== 'noop' ? publication.index : undefined
+}
+
+function summarizeSettlement(settlement, resultSeq) {
+  return summaryEntry(settlement, resultSeq, successfulPublicationIndex(settlement.publication))
+}
+
+export function settlementRecordAt(timeline, resultSeq) {
+  const settlement = timeline.settledResultsByEventSeq[`k${resultSeq}`]?.[1]
+  return settlement === undefined ? summaryRecordOf(timeline.retentionSummary, resultSeq)
+    : summarizeSettlement(settlement, resultSeq)
+}
+
+function publicationSourceDigested(settlement) {
+  return settlement.call.data.argumentsDigest !== undefined && publishedRevision(settlement.publication) === undefined
 }
 
 function settlementRun(settlement, executableCalls) {
@@ -544,24 +565,24 @@ function settlementRun(settlement, executableCalls) {
   // A revision that never ran publishes no source of its own, so the settlement
   // keeps its own call's source: the root cell stays the editable target and the
   // unexecuted revision never becomes one.
-  if (publication.postEdit?.derived?.unexecuted === true || publication.derived?.unexecuted === true) {
+  const revision = publishedRevision(publication)
+  if (revision === undefined) {
     return timelineJson(timelineRun(settlement.call, result, publication.index, publication.journal, executableCalls))
   }
-  if (publication.postEdit !== undefined) {
-    return timelineJson(timelineDerivedRun({ seq: publication.postEdit.executionStartSeq }, result,
-      publication.index, publication.postEdit.derived))
-  }
-  return timelineJson(publication.derived === undefined
-    ? timelineRun(settlement.call, result, publication.index, publication.journal, executableCalls)
-    : timelineDerivedRun(settlement.call, result, publication.index, publication.derived))
+  const call = publication.postEdit === undefined ? settlement.call : { seq: publication.postEdit.executionStartSeq }
+  return timelineJson(timelineDerivedRun(call, result, publication.index, revision))
 }
 
-function selectSettlementRun(selected, settlement, scope, frontier, executableCalls) {
+function selectsPublication(selection, index, frontier) {
+  return index > (frontier?.index ?? -1) && index >= (selection?.index ?? -1)
+}
+
+function selectSettlementPublication(selection, settlement, scope, frontier, executableCalls) {
   const publication = settlement.publication
   if (publication === undefined || settlement.entry.scope !== scope
-    || (frontier !== null && publication.index <= frontier.index)) return selected
-  return selected === undefined || publication.index >= selected.index
-    ? settlementRun(settlement, executableCalls) : selected
+    || !selectsPublication(selection, publication.index, frontier)) return selection
+  return { index: publication.index,
+    run: publicationSourceDigested(settlement) ? undefined : settlementRun(settlement, executableCalls) }
 }
 
 function editTargetForSelection(run, claimedTargets) {
@@ -889,12 +910,9 @@ export function retentionSummaryOf(state) {
 /**
  * Prove a compacted checkpoint without replaying it.
  *
- * The retained window must be contiguous with the summary boundary: every
- * settlement above `toSeq` is present and intact, every executable call that a
- * retained settlement names is present, and the summary is a well-formed chain.
- * Below the boundary nothing survives, which is exactly the contract of dropping
- * a cluster. This is the weaker, stated claim admission makes for compacted
- * states; uncompacted states keep the byte-for-byte replay equality.
+ * The retained and folded call and result identities must be disjoint, retained REPL
+ * settlements must resolve their executable calls, and the summary must form a
+ * valid chain. A late replacement can make the folded result sequences sparse.
  */
 export function validateRetentionSummary(timeline, summary, logFacts) {
   if (!isRecord(summary)) throw new TypeError('invalid PTC session-log projection retention summary')
@@ -906,20 +924,6 @@ export function validateRetentionSummary(timeline, summary, logFacts) {
     || summary.fromSeq > summary.toSeq || !Number.isSafeInteger(summary.count) || summary.count < 1
     || typeof summary.chainDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(summary.chainDigest)) {
     throw new TypeError('invalid PTC session-log projection retention summary')
-  }
-  for (const [key, pair] of Object.entries(timeline.settledResultsByEventSeq ?? {})) {
-    const seq = pair?.[0]
-    const settlement = pair?.[1]
-    if (!isCanonicalSequence(seq) || settlement === undefined) {
-      throw new TypeError('invalid PTC session-log projection retention window')
-    }
-    if (seq <= summary.toSeq) {
-      throw new TypeError(`PTC session-log projection retains settlement ${key} below its retention boundary`)
-    }
-    const callSeq = settlement.call?.seq
-    if (!isCanonicalSequence(callSeq) || timeline.executableCalls?.[`k${callSeq}`] === undefined) {
-      throw new TypeError('PTC session-log projection lost the call of a retained settlement')
-    }
   }
   // Admission receives no session log, so it cannot fold the dropped range. What it
   // can prove is that the summary is internally consistent: one record per dropped
@@ -934,18 +938,74 @@ export function validateRetentionSummary(timeline, summary, logFacts) {
     throw new TypeError('inconsistent PTC session-log projection retention summary')
   }
   let previous = -1
+  const foldedCallSeqs = new Set()
+  const foldedResultSeqs = new Set()
+  const presentedEvents = logFacts === undefined ? undefined : new Map(logFacts.map(fact => [fact?.event?.seq, fact]))
+  const resultCallSeqs = presentedEvents === undefined ? undefined
+    : new Map(records.map(record => [presentedEvents.get(record?.resultSeq)?.index, record?.callSeq]))
   for (const record of records) {
     if (!isRecord(record)
+      || Object.keys(record).some(key => !['resultSeq', 'callSeq', 'argumentsDigest', 'resultIdentity',
+        'publicationIndex', 'publicationObservedIndex', 'successfulRunIndex'].includes(key))
       || !isCanonicalSequence(record.resultSeq) || !isCanonicalSequence(record.callSeq)
       || typeof record.argumentsDigest !== 'string' || !/^[a-f0-9]{64}$/u.test(record.argumentsDigest)
+      || typeof record.resultIdentity !== 'string' || !/^[a-f0-9]{64}$/u.test(record.resultIdentity)
+      || (record.publicationIndex === undefined ? record.publicationObservedIndex !== undefined
+        : !isCanonicalSequence(record.publicationIndex) || !isCanonicalSequence(record.publicationObservedIndex)
+          || record.publicationIndex > record.publicationObservedIndex
+          || !isCanonicalSequence(timeline.lastEventIndex) || record.publicationObservedIndex > timeline.lastEventIndex)
+      || (record.successfulRunIndex !== undefined && record.successfulRunIndex !== record.publicationIndex)
       || record.resultSeq <= previous) {
       throw new TypeError('inconsistent PTC session-log projection retention summary')
     }
+    if (presentedEvents !== undefined) {
+      const call = presentedEvents.get(record.callSeq)
+      const result = presentedEvents.get(record.resultSeq)
+      const index = record.publicationIndex
+      const observed = record.publicationObservedIndex
+      if (call?.event?.type !== 'tool/call' || result?.event?.type !== 'tool/result' || call.index >= result.index
+        || result.settlementDigest !== digestOf(record)
+        || (index !== undefined && (index !== call.index && index !== observed
+          || observed > result.index || resultCallSeqs.get(observed) !== record.callSeq))) {
+        throw new TypeError('PTC session-log projection retention summary disagrees with log facts')
+      }
+    }
     previous = record.resultSeq
+    foldedCallSeqs.add(record.callSeq)
+    foldedResultSeqs.add(record.resultSeq)
   }
   if (records[0].resultSeq !== summary.fromSeq || records[records.length - 1].resultSeq !== summary.toSeq
     || chainOfEntries(records) !== summary.chainDigest) {
     throw new TypeError('inconsistent PTC session-log projection retention summary')
+  }
+  for (const callSeq of foldedCallSeqs) {
+    if (timeline.executableCalls?.[`k${callSeq}`] !== undefined) {
+      throw new TypeError('PTC session-log projection retention summary also names a retained call')
+    }
+  }
+  for (const [key, pair] of Object.entries(timeline.settledResultsByEventSeq ?? {})) {
+    const seq = pair?.[0]
+    const settlement = pair?.[1]
+    if (!isCanonicalSequence(seq) || settlement === undefined) {
+      throw new TypeError('invalid PTC session-log projection retention window')
+    }
+    if (foldedResultSeqs.has(seq)) {
+      throw new TypeError(`PTC session-log projection also retains settlement ${key} in its retention summary`)
+    }
+    const callSeq = settlement.call?.seq
+    if (foldedCallSeqs.has(callSeq)) {
+      throw new TypeError('PTC session-log projection retention summary also names a retained settlement call')
+    }
+    if (!isCanonicalSequence(callSeq) || (REPL_TOOL_NAMES.has(settlement.call.data?.name)
+      && timeline.executableCalls?.[`k${callSeq}`] === undefined)) {
+      throw new TypeError('PTC session-log projection lost the call of a retained settlement')
+    }
+  }
+  for (const { event } of timeline.eventFacts ?? []) {
+    if ((event.type === 'tool/call' && foldedCallSeqs.has(event.seq))
+      || (event.type === 'tool/result' && foldedResultSeqs.has(event.seq))) {
+      throw new TypeError('PTC session-log projection retention summary also names a retained timeline fact')
+    }
   }
   return summary
 }
@@ -953,19 +1013,19 @@ export function validateRetentionSummary(timeline, summary, logFacts) {
 /**
  * Prove the recorded chain against the raw session log.
  *
- * Folds the events up to the boundary with retention disabled, derives the summary
- * the fold would have produced for the dropped range, and requires it to equal the
- * recorded one. A caller without the log must say so: this function throws
- * `unverifiable PTC session-log projection retention summary` instead of accepting.
+ * Folds the events up to the last recorded result with retention disabled and
+ * checks the recorded result identities against the full settlements. Without a
+ * log, this throws `unverifiable PTC session-log projection retention summary`.
  */
 export function verifyRetentionSummaryAgainstEvents(summary, events) {
   if (!Array.isArray(events)) {
     throw new TypeError('unverifiable PTC session-log projection retention summary')
   }
-  const expected = retentionSummaryFromEvents(events, summary.toSeq)
-  if (expected === undefined
-    || expected.count !== summary.count || expected.fromSeq !== summary.fromSeq
-    || expected.toSeq !== summary.toSeq || expected.chainDigest !== summary.chainDigest) {
+  if (!isRecord(summary) || !Array.isArray(summary.entries)) {
+    throw new TypeError('inconsistent PTC session-log projection retention summary')
+  }
+  const expected = retentionSummaryFromEvents(events, summary)
+  if (expected === undefined || !deepEqualJson(expected, summary)) {
     throw new TypeError('inconsistent PTC session-log projection retention summary')
   }
   return summary
@@ -1002,29 +1062,29 @@ export function refoldEditableSettlement(events, summary) {
   if (recorded === undefined) return { run, mismatch: false }
   const refolded = summaryEntry(settlement, Number(resultSeq))
   const mismatch = recorded.callSeq !== refolded.callSeq || recorded.argumentsDigest !== refolded.argumentsDigest
+    || recorded.resultIdentity !== refolded.resultIdentity
   return { run, mismatch }
 }
 
-/** Recompute the summary a fold of the dropped range would have produced. */
-function retentionSummaryFromEvents(events, toSeq) {
+/** Rebuild the recorded result identities from the unpruned log. */
+function retentionSummaryFromEvents(events, summary) {
   let state
   withFullRetention(() => {
     state = createSessionTimelineState()
     events.forEach((event, index) => {
       if (!isRecord(event)) return
-      if (isCanonicalSequence(event.seq) && event.seq > toSeq) return
+      if (isCanonicalSequence(event.seq) && event.seq > summary.toSeq) return
       state = advanceSessionTimeline(state, event, isCanonicalSequence(event.seq) ? event.seq : index)
     })
   })
-  const dropped = Object.entries(state?.settledResultsByEventSeq ?? {})
-    .map(([, pair]) => pair)
-    .filter(([resultSeq]) => Number(resultSeq) <= toSeq)
-    // The prune orders dropped entries by RESULT sequence before folding them into the
-    // chain, so summing here must use the same order; observedIndex can disagree when
-    // a nested call settles out of order.
-    .sort((left, right) => Number(left[0]) - Number(right[0]))
-    .map(([resultSeq, settlement]) => summaryEntry(settlement, Number(resultSeq)))
-  if (dropped.length === 0) return undefined
+  const dropped = []
+  for (const record of summary.entries) {
+    const resultSeq = record?.resultSeq
+    if (!isCanonicalSequence(resultSeq)) return undefined
+    const settlement = state.settledResultsByEventSeq[`k${resultSeq}`]?.[1]
+    if (settlement === undefined) return undefined
+    dropped.push(summarizeSettlement(settlement, resultSeq))
+  }
   return extendSummary(undefined, dropped)
 }
 
@@ -1163,7 +1223,7 @@ export function validateSessionTimelineState(value, logFacts, options = {}) {
   requireFact(isJsonValue(value) && fields(value, ['openTurn', 'executableCalls', 'calls', 'results', 'boundaries', 'found',
     'cordisTranscript', 'editTargets', 'pendingByCallId', 'seenCallIds', 'claimedEditTargets', 'editClaims',
     'ordinaryResultSeqs', 'settledResultsByEventSeq', 'scope', 'latestRun', 'editableRun', 'lastSuccessfulRunIndex',
-    'unavailableResultSeq', 'unavailableResultReason', 'pruneReplacementWindow', 'runSelectionFrontier',
+    'unavailableResultSeq', 'unavailableResultReason', 'pruneReplacementWindow', 'runSelectionIndex', 'runSelectionFrontier',
     'runSelectionHistory', 'lastEventIndex', 'eventFacts', 'retainedBytes', 'retentionSummary', 'compacted',
     'hotCellDropped', 'environmentReset']) && typeof value.openTurn === 'boolean'
     && typeof value.found === 'boolean' && isCanonicalSequence(value.scope)
@@ -1425,20 +1485,28 @@ export function validateSessionTimelineState(value, logFacts, options = {}) {
     requireFact(previous === undefined || deepEqualJson(previous, settlement))
     positions.set(settlement.observedIndex, settlement)
   }
+  const foldedPublications = new Map()
+  for (const { publicationIndex, publicationObservedIndex } of summary?.entries ?? []) {
+    if (publicationIndex === undefined) continue
+    const earlier = foldedPublications.get(publicationObservedIndex)
+    requireFact(earlier === undefined || earlier === publicationIndex)
+    foldedPublications.set(publicationObservedIndex, publicationIndex)
+  }
   const chronology = [
     ...value.runSelectionHistory.map(frontier => ({ index: frontier.index, frontier })),
     ...[...executable.values()].map(entry => ({ index: entry.eventIndex, entry })),
     ...[...positions.values()].map(settlement => ({ index: settlement.observedIndex, settlement })),
+    ...[...foldedPublications].map(([index, publicationIndex]) => ({ index, publicationIndex })),
   ].sort((left, right) => left.index - right.index)
   let dispatchScope = 0
   let dispatchFrontier = null
-  let dispatchRun
+  let dispatchSelection
   const dispatchClaims = new Set()
   const dispatchEdits = new Map()
   for (const item of chronology) {
     if (item.frontier !== undefined) {
       dispatchFrontier = item.frontier
-      dispatchRun = undefined
+      dispatchSelection = undefined
       if (item.frontier.reason === 'turn/start' || item.frontier.reason === 'turn/end'
         || item.frontier.reason === 'environment-reset') {
         dispatchScope = item.frontier.scope
@@ -1448,11 +1516,15 @@ export function validateSessionTimelineState(value, logFacts, options = {}) {
     } else if (item.entry !== undefined) {
       requireFact(item.entry.scope === dispatchScope)
       if (item.entry.event.data.name !== 'edit_run_code') continue
-      const expected = editTargetForSelection(dispatchRun, dispatchClaims)
+      const expected = editTargetForSelection(dispatchSelection?.run, dispatchClaims)
       requireFact(deepEqualJson(targets.get(item.entry.event.seq), expected ?? null))
       if (expected !== undefined) {
         dispatchClaims.add(expected.callSeq)
         dispatchEdits.set(item.entry.event.seq, expected.callSeq)
+      }
+    } else if (item.publicationIndex !== undefined) {
+      if (selectsPublication(dispatchSelection, item.publicationIndex, dispatchFrontier)) {
+        dispatchSelection = { index: item.publicationIndex }
       }
     } else {
       const settlement = item.settlement
@@ -1461,24 +1533,27 @@ export function validateSessionTimelineState(value, logFacts, options = {}) {
         dispatchEdits.delete(settlement.call.seq)
         if (settlement.publication?.derived === undefined) dispatchClaims.delete(claim)
       }
-      dispatchRun = selectSettlementRun(dispatchRun, settlement, dispatchScope, dispatchFrontier, executable)
+      dispatchSelection = selectSettlementPublication(dispatchSelection, settlement, dispatchScope, dispatchFrontier, executable)
     }
   }
   requireFact(claimed.size === dispatchClaims.size && [...dispatchClaims].every(seq => claimed.has(seq)))
   requireFact(edits.size === dispatchEdits.size && [...dispatchEdits].every(([seq, targetSeq]) => edits.get(seq) === targetSeq))
-  let selectedRun
+  const selectedRun = dispatchSelection?.run
   let lastSuccessfulRunIndex
-  for (const settlement of publications) {
-    selectedRun = selectSettlementRun(selectedRun, settlement, value.scope, value.runSelectionFrontier, executable)
-    if (successfulTimelineRun(settlementRun(settlement, executable))) {
-      lastSuccessfulRunIndex = Math.max(lastSuccessfulRunIndex ?? -1, settlement.publication.index)
+  for (const { successfulRunIndex } of summary?.entries ?? []) {
+    if (successfulRunIndex !== undefined) {
+      lastSuccessfulRunIndex = Math.max(lastSuccessfulRunIndex ?? -1, successfulRunIndex)
     }
   }
-  requireFact(selectedRun === undefined || publications.some(settlement =>
-    settlement.entry.scope === value.scope && !settlement.entry.ambiguous
-    && settlementRun(settlement, executable)?.callSeq === selectedRun.callSeq))
-  requireFact(selectedRun === undefined ? value.latestRun === undefined && value.editableRun === undefined
-    : deepEqualJson(value.latestRun ?? null, selectedRun) && deepEqualJson(value.editableRun ?? null, selectedRun))
+  for (const settlement of publications) {
+    const successfulRunIndex = successfulPublicationIndex(settlement.publication)
+    if (successfulRunIndex !== undefined) {
+      lastSuccessfulRunIndex = Math.max(lastSuccessfulRunIndex ?? -1, successfulRunIndex)
+    }
+  }
+  requireFact(value.runSelectionIndex === dispatchSelection?.index
+    && deepEqualJson(value.latestRun ?? null, selectedRun ?? null)
+    && deepEqualJson(value.editableRun ?? null, selectedRun ?? null))
   requireFact(value.lastSuccessfulRunIndex === lastSuccessfulRunIndex
     && optional(value.unavailableResultSeq, isCanonicalSequence))
   requireFact(optional(value.unavailableResultReason, reason => isRecord(reason)
@@ -1735,6 +1810,7 @@ function advanceTimelineEvent(previous, inputEvent, eventIndex, replayFact, reta
   const clearRunSelection = reason => {
     state.runSelectionFrontier = timelineJson({ index: eventIndex, scope, reason })
     state.runSelectionHistory = [...state.runSelectionHistory, state.runSelectionFrontier]
+    state.runSelectionIndex = undefined
     state.latestRun = undefined
     state.editableRun = undefined
   }
@@ -1749,6 +1825,7 @@ function advanceTimelineEvent(previous, inputEvent, eventIndex, replayFact, reta
     clearRunSelection(openTurn ? 'turn/start' : 'turn/end')
   }
 
+  let foldedAlias = false
   for (const event of [inputEvent]) {
     pruneReplacementWindow = nextPruneWindow(pruneReplacementWindow, event, eventIndex)
     if (event?.type === 'turn/start') {
@@ -1768,6 +1845,7 @@ function advanceTimelineEvent(previous, inputEvent, eventIndex, replayFact, reta
       delete state.unavailableResultSeq
       delete state.unavailableResultReason
       clearRunSelection('environment-reset')
+      state.hotCellDropped = false
       if (event.data.source.version !== ENVIRONMENT_RESET_VERSION) {
         state.unavailableResultSeq = isCanonicalSequence(event.seq) ? event.seq : eventIndex
         state.unavailableResultReason = { seq: state.unavailableResultSeq, reason: 'invalid PTC environment reset boundary' }
@@ -1851,6 +1929,15 @@ function advanceTimelineEvent(previous, inputEvent, eventIndex, replayFact, reta
       }
       settledResultsByEventSeq.set(event.seq, republishedSettlement)
       continue
+    }
+    if (entry === undefined && canonicalSourceRelation && isCanonicalSequence(event.seq)
+      && exactResultReplacement(event, sourceSeq)) {
+      const folded = summaryRecordOf(state.retentionSummary, sourceSeq)
+      if (folded !== undefined && folded.resultIdentity === observation.identity) {
+        state.retentionSummary = extendSummary(state.retentionSummary, [{ ...folded, resultSeq: event.seq }])
+        foldedAlias = true
+        continue
+      }
     }
     if (entry?.event?.seq <= (state.environmentReset?.seq ?? -1)) continue
     if (hasSourceRelation && !canonicalSourceRelation) {
@@ -2067,12 +2154,19 @@ function advanceTimelineEvent(previous, inputEvent, eventIndex, replayFact, reta
     }
     if (entry === undefined || entry.scope !== scope) continue
     const publishRun = () => {
-      const run = settlementRun(settlement, state.executableCalls)
-      state.latestRun = selectSettlementRun(state.latestRun, settlement, scope, state.runSelectionFrontier,
-        state.executableCalls)
-      state.editableRun = state.latestRun
-      if (successfulTimelineRun(run)) {
-        state.lastSuccessfulRunIndex = Math.max(state.lastSuccessfulRunIndex ?? -1, run.index)
+      const previousSelection = state.runSelectionIndex === undefined ? undefined
+        : { index: state.runSelectionIndex, run: state.latestRun }
+      const selected = selectSettlementPublication(previousSelection, settlement, scope,
+        state.runSelectionFrontier, state.executableCalls)
+      if (selected !== previousSelection) {
+        state.runSelectionIndex = selected.index
+        state.latestRun = selected.run
+        state.editableRun = selected.run
+        state.hotCellDropped = selected.run === undefined
+      }
+      const successfulRunIndex = successfulPublicationIndex(settlement.publication)
+      if (successfulRunIndex !== undefined) {
+        state.lastSuccessfulRunIndex = Math.max(state.lastSuccessfulRunIndex ?? -1, successfulRunIndex)
       }
     }
     if (call.data.name === 'edit_run_code') {
@@ -2091,9 +2185,12 @@ function advanceTimelineEvent(previous, inputEvent, eventIndex, replayFact, reta
   }
   // Digest the serialized fact (undefined fields dropped) so admission can
   // re-digest exactly the bytes it received.
-  const plainObservation = JSON.parse(JSON.stringify(observation))
-  plainObservation.digest = factDigest(plainObservation)
-  state.eventFacts[state.eventFacts.length - 1] = timelineJson(plainObservation)
+  if (foldedAlias) state.eventFacts.pop()
+  else {
+    const plainObservation = JSON.parse(JSON.stringify(observation))
+    plainObservation.digest = factDigest(plainObservation)
+    state.eventFacts[state.eventFacts.length - 1] = timelineJson(plainObservation)
+  }
   pruneRetention(state, { settled: settledResultsByEventSeq, executable: state.executableCalls, results: state.results,
     ordinary: ordinaryResultSeqs })
   return Object.fromEntries(Object.entries({ ...state,
@@ -2199,13 +2296,19 @@ function pruneRetention(state, tables) {
   // an edit would capture — stay inside the window even when newer settlements
   // pushed them past the count. Dropping them would turn "editable" into "pruned"
   // for the cell the user is actually looking at.
-  const pinnedCallSeqs = new Set([state.latestRun?.callSeq, state.editableRun?.callSeq]
+  const selectedPublication = state.latestRun === undefined ? undefined
+    : entries.find(({ settlement }) => settlement.publication?.index === state.runSelectionIndex)
+  const pinnedCallSeqs = new Set([state.latestRun?.callSeq, state.editableRun?.callSeq, selectedPublication?.settlement.call.seq]
     .filter(callSeq => isCanonicalSequence(callSeq)))
   // Only a cluster beyond the configured cluster cap is folded into the interval
   // summary. Every other cluster stays, with its payload text replaced by digests,
   // so recovery evidence never depends on refolding the session log.
-  const folded = new Set(entries.slice(0, keepFrom)
+  const foldedCallSeqs = new Set(entries.slice(0, keepFrom)
     .filter(entry => pinnedCallSeqs.has(entry.settlement.call?.seq) === false)
+    .map(entry => entry.settlement.call.seq))
+  // A replacement shares the original settlement's executable call and result
+  // evidence, so every result identity for that call leaves the window together.
+  const folded = new Set(entries.filter(entry => foldedCallSeqs.has(entry.settlement.call.seq))
     .map(entry => entry.resultSeq))
   const mustPrune = new Set(folded)
   // A cumulative byte cap, not only a per-entry one: the window has to be a constant
@@ -2244,7 +2347,8 @@ function pruneRetention(state, tables) {
   const digested = new Set([...mustPrune].filter(resultSeq => !folded.has(resultSeq)))
   const digestedResultSeqs = new Set()
   const digestedHotCell = state.latestRun !== undefined && entries.some(entry => (
-    digested.has(entry.resultSeq) && entry.settlement.call?.seq === state.latestRun?.callSeq))
+    digested.has(entry.resultSeq) && entry.settlement.call.seq === state.latestRun.callSeq
+    && publishedRevision(entry.settlement.publication) === undefined))
   for (const entry of entries) {
     if (!digested.has(entry.resultSeq)) continue
     const callSeq = entry.settlement.call?.seq
@@ -2290,7 +2394,7 @@ function pruneRetention(state, tables) {
     if (!mustPrune.has(entry.resultSeq)) continue
     if (!folded.has(entry.resultSeq)) continue
     const callSeq = entry.settlement.call?.seq
-    dropped.push(summaryEntry(entry.settlement, Number(entry.resultSeq)))
+    dropped.push(summarizeSettlement(entry.settlement, Number(entry.resultSeq)))
     tables.settled.delete(entry.resultSeq)
     if (callSeq !== undefined) {
       tables.executable.delete(callSeq)
@@ -2317,15 +2421,7 @@ function pruneRetention(state, tables) {
     state.latestRun = undefined
     state.editableRun = undefined
   }
-  // `hotCellDropped` describes the retained set, not the route the fold took to it.
-  // It holds exactly when the newest settlement no longer carries its payload:
-  // either it was folded away, or its argument text was digested. Recomputing it
-  // from the table on every prune keeps a replayed fold — which reaches the same set
-  // by a different route — from disagreeing with the stored one.
-  const newestEntry = entries[entries.length - 1]
-  const newestStored = newestEntry === undefined ? undefined : tables.settled.get(newestEntry.resultSeq)
-  state.hotCellDropped = newestEntry !== undefined
-    && (newestStored === undefined || newestStored.call?.data?.arguments === undefined)
+  if (digestedHotCell) state.hotCellDropped = true
   // `retainedBytes` is a property of the retained set, not a running total: a fold
   // that digests a cluster after it was counted would otherwise carry a different
   // value than a fold that reaches the same set by another route. Recompute it from
@@ -2337,7 +2433,6 @@ function pruneRetention(state, tables) {
   if (dropped.length === 0 && digested.size === 0) return
   if (dropped.length !== 0) {
     state.compacted = true
-    dropped.sort((left, right) => left.resultSeq - right.resultSeq)
     state.retentionSummary = extendSummary(state.retentionSummary, dropped)
   }
   // The facts of a folded cluster keep their identity and digests but lose the
@@ -2347,7 +2442,7 @@ function pruneRetention(state, tables) {
   // checkpoint proves the summary instead of replaying those facts.
   state.eventFacts = state.eventFacts.filter(fact => {
     if (fact.event?.type === 'tool/call' && droppedCallSeqs.has(fact.event.seq)) return false
-    if (fact.normalized !== undefined && droppedResultSeqs.has(Number(fact.normalized.eventSeq))) return false
+    if (fact.event?.type === 'tool/result' && droppedResultSeqs.has(fact.event.seq)) return false
     return true
   })
   // A digested cluster keeps its facts, but they carry the digest-only journal too:

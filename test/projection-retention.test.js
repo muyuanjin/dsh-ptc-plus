@@ -11,9 +11,9 @@ const { advanceSessionTimeline, createSessionTimelineState, validateRetentionSum
   verifyRetentionSummaryAgainstEvents, refoldEditableSettlement, digestJournalArguments,
   validateSessionTimelineState, withFullRetention, factDigest } =
   await import('../internal/session-journal-recovery.js')
-const { configureRetention, digestOf } = await import('../internal/projection-retention.js')
+const { chainOfEntries, configureRetention, digestOf, extendSummary } = await import('../internal/projection-retention.js')
 const { createSessionLogProjection } = await import('../internal/session-log-view.js')
-const { environmentResetMessage } = await import('../internal/runtime-messages.js')
+const { environmentResetMessage, runtimeNoticeMessage } = await import('../internal/runtime-messages.js')
 const { JOURNAL_KEY, JOURNAL_VERSION } = await import('../internal/session-journal.js')
 const { LEGACY_USER_BINDING_TRANSFORM } = await import('../internal/module-transform-contract.js')
 const { IMPORT_BOUNDARY_JOURNAL_VERSION, LANGUAGE_SEMANTICS_JOURNAL_VERSION,
@@ -40,7 +40,7 @@ function journal(overrides = {}) {
     operations: [],
     confirms: [],
     diagnostics: [],
-    completion: { kind: 'return' },
+    completion: { kind: 'return', hasValue: false },
     ...(JOURNAL_VERSION >= IMPORT_BOUNDARY_JOURNAL_VERSION ? {} : {}),
     ...(JOURNAL_VERSION >= PER_NAME_USER_BINDINGS_JOURNAL_VERSION ? {} : {}),
     ...(JOURNAL_VERSION >= LANGUAGE_SEMANTICS_JOURNAL_VERSION ? {} : {}),
@@ -72,7 +72,7 @@ function fold(events) {
   // The turn header leads the history and owns the lowest sequence, so a fold that
   // stops at a given seq still sees it.
   const history = [{ seq: 0, type: 'turn/start', data: {} }, ...events]
-  for (let index = 0; index < history.length; index += 1) state = advanceSessionTimeline(state, history[index], index)
+  for (const event of history) state = advanceSessionTimeline(state, event)
   lastHistory = history
   return state
 }
@@ -92,6 +92,280 @@ function withClusterCap(cap, body) {
 const settlementList = state => Object.values(state.settledResultsByEventSeq).map(pair => pair[1])
 const executableList = state => Object.values(state.executableCalls).map(pair => pair[1])
 const resultList = state => Object.values(state.results).map(pair => pair[1])
+
+test('checkpoint restore preserves the last successful run after its settlement is folded', () => {
+  const projection = createSessionLogProjection()
+  const submitted = call('return 42', 'success-before-fold')
+  const successful = result('success-before-fold')
+  const events = [{ seq: 0, type: 'turn/start', data: {} }, submitted, successful]
+  // Use timeline positions distinct from event sequences to exercise the position
+  // used by recovery tips independently of the summary's result-sequence range.
+  for (let index = 0; index < 10; index += 1) {
+    const id = `no-journal-${index}`
+    events.push(call('throw new Error()', id))
+    const settled = result(id)
+    events.push({ ...settled, data: { ...settled.data, isError: true, meta: {} } })
+  }
+  const apply = (state, event, index) => projection.apply(state, event, index * 10)
+  const checkpoint = events.reduce(apply, projection.init())
+  assert.equal(checkpoint.timeline.lastSuccessfulRunIndex, 20)
+  assert.ok(checkpoint.timeline.retentionSummary.entries.some(entry => entry.resultSeq === successful.seq))
+  assert.ok(settlementList(checkpoint.timeline).every(settlement => settlement.publication?.journal === undefined))
+  const stored = JSON.parse(JSON.stringify(checkpoint))
+  const restored = projection.stateSchema.parse(stored)
+  for (const lastSuccessfulRunIndex of [undefined, 0, 40, 200]) {
+    const timeline = { ...stored.timeline, lastSuccessfulRunIndex }
+    if (lastSuccessfulRunIndex === undefined) delete timeline.lastSuccessfulRunIndex
+    assert.throws(() => projection.stateSchema.parse({ ...stored, timeline }), /checkpoint/u)
+  }
+  const name = 'tools:ptc-plus-tip/platform-command-failure/1'
+  const notice = { seq: next(), type: 'user/message', surfaceOp: 'append',
+    data: runtimeNoticeMessage({ name, text: 'Inspect the executable.' }) }
+  const continued = apply(restored, notice, events.length)
+  const full = withFullRetention(() => [...events, notice].reduce(apply, projection.init()))
+  assert.deepEqual(continued.runtimeHistory, full.runtimeHistory)
+  assert.equal(continued.runtimeHistory.tips['platform-command-failure'].unresolved, 1)
+  assert.equal(continued.timeline.lastSuccessfulRunIndex, full.timeline.lastSuccessfulRunIndex)
+})
+
+test('the summary chain commits to result order when settlements are folded out of order', () => {
+  const entry = resultSeq => ({ resultSeq, callSeq: resultSeq - 1, argumentsDigest: 'a'.repeat(64) })
+  let summary = extendSummary(undefined, [entry(30), entry(10)])
+  assert.deepEqual(summary.entries.map(record => record.resultSeq), [10, 30])
+  assert.equal(summary.chainDigest, chainOfEntries(summary.entries))
+
+  summary = extendSummary(summary, [entry(40), entry(20)])
+  assert.deepEqual(summary.entries.map(record => record.resultSeq), [10, 20, 30, 40])
+  assert.equal(summary.chainDigest, chainOfEntries(summary.entries))
+
+  summary = extendSummary(summary, [entry(60), entry(50)])
+  assert.deepEqual(summary.entries.map(record => record.resultSeq), [10, 20, 30, 40, 50, 60])
+  assert.equal(summary.chainDigest, chainOfEntries(summary.entries))
+})
+
+test('an old settlement and its later prune clone fold together and the checkpoint restores', () => {
+  const projection = createSessionLogProjection()
+  const events = [{ seq: 0, type: 'turn/start', data: {} }]
+  const addRun = id => {
+    const submitted = call(`return ${events.length}`, id)
+    const settled = result(id)
+    events.push(submitted, settled)
+    return { submitted, settled }
+  }
+  const { submitted, settled } = addRun('republication-original')
+  for (let index = 0; index < 5; index += 1) addRun(`before-clone-${index}`)
+  events.push({ seq: next(), type: 'compaction/prune', data: { shadowedSeqs: [settled.seq] } })
+  const clone = { ...settled, seq: next(), sourceEventSeqs: [settled.seq],
+    surfaceOp: { op: 'replace', startSeq: settled.seq, endSeq: settled.seq } }
+  events.push(clone)
+  let checkpoint = events.reduce((state, event) => projection.apply(state, event), projection.init())
+  for (let index = 0; index < 4; index += 1) {
+    addRun(`after-clone-${index}`)
+    for (const event of events.slice(-2)) checkpoint = projection.apply(checkpoint, event)
+    checkpoint = projection.stateSchema.parse(JSON.parse(JSON.stringify(checkpoint)))
+  }
+
+  const summary = checkpoint.timeline.retentionSummary
+  assert.equal(summary.toSeq, clone.seq)
+  assert.ok(summary.entries.some(entry => settled.seq < entry.resultSeq && entry.resultSeq < clone.seq),
+    'a drop between the original and its clone is inserted into the chain')
+  assert.deepEqual(summary.entries.filter(entry => entry.callSeq === submitted.seq).map(entry => entry.resultSeq),
+    [settled.seq, clone.seq])
+  assert.equal(summary.entries.find(entry => entry.resultSeq === clone.seq).successfulRunIndex, settled.seq)
+  assert.ok(Object.values(checkpoint.timeline.settledResultsByEventSeq).some(([seq]) => seq < clone.seq),
+    'the clone does not obscure retained settlements earlier in the log')
+  assert.equal(verifyRetentionSummaryAgainstEvents(summary, events), summary)
+  const lastSeq = events.at(-1).seq
+  const phantom = extendSummary(summary, [{ callSeq: lastSeq + 1, resultSeq: lastSeq + 2, argumentsDigest: 'a'.repeat(64) }])
+  assert.throws(() => projection.stateSchema.parse({ ...checkpoint,
+    timeline: { ...checkpoint.timeline, retentionSummary: phantom } }), /retention summary/u)
+  const unrelatedIndex = summary.entries.find(entry => entry.callSeq !== submitted.seq).successfulRunIndex
+  const entries = summary.entries.map(entry => entry.resultSeq === clone.seq
+    ? { ...entry, successfulRunIndex: unrelatedIndex } : entry)
+  assert.throws(() => projection.stateSchema.parse({ ...checkpoint, timeline: { ...checkpoint.timeline,
+    retentionSummary: { ...summary, entries, chainDigest: chainOfEntries(entries) } },
+  }), /retention summary/u)
+
+  const retainedCallSeq = checkpoint.timeline.latestRun.callSeq
+  const unpaired = result('unpaired')
+  const extended = projection.apply(checkpoint, unpaired)
+  for (const callSeq of [retainedCallSeq, submitted.seq]) {
+    const overlapping = extendSummary(summary, [{ callSeq, resultSeq: unpaired.seq,
+      argumentsDigest: 'a'.repeat(64), successfulRunIndex: unpaired.seq }])
+    assert.throws(() => projection.stateSchema.parse({ ...extended, timeline: { ...extended.timeline,
+      retentionSummary: overlapping, lastSuccessfulRunIndex: unpaired.seq },
+    }), /retention summary/u)
+  }
+})
+
+test('a content-only replacement of a folded result keeps its publication and recovery frontier', () => {
+  const projection = createSessionLogProjection()
+  const submitted = call('return 42', 'folded-before-replacement')
+  const settled = result(submitted.data.callId)
+  const events = [{ seq: 0, type: 'turn/start', data: {} }, submitted, settled]
+  for (let index = 0; index < 10; index += 1) {
+    const id = `before-replacement-${index}`
+    events.push(call('return 1', id), result(id))
+  }
+  const apply = (state, event) => projection.apply(state, event)
+  const parse = state => projection.stateSchema.parse(JSON.parse(JSON.stringify(state)))
+  const prefix = parse(events.reduce(apply, projection.init()))
+  assert.ok(prefix.timeline.retentionSummary.entries.some(entry => entry.resultSeq === settled.seq))
+  const prune = { seq: next(), type: 'compaction/prune', data: { shadowedSeqs: [settled.seq] } }
+  const clone = { ...settled, seq: next(), sourceEventSeqs: [settled.seq],
+    surfaceOp: { op: 'replace', startSeq: settled.seq, endSeq: settled.seq },
+    data: { ...settled.data, message: { ...settled.data.message, content: [{ type: 'text', text: 'pruned' }] } } }
+  const suffix = [prune, clone]
+  const current = parse(suffix.reduce(apply, prefix))
+  const full = withFullRetention(() => [...events, ...suffix].reduce(apply, projection.init()))
+  assert.equal(current.timeline.unavailableResultSeq, full.timeline.unavailableResultSeq)
+  assert.equal(current.timeline.lastSuccessfulRunIndex, full.timeline.lastSuccessfulRunIndex)
+  assert.deepEqual(current.timeline.latestRun, full.timeline.latestRun)
+  const summary = current.timeline.retentionSummary
+  assert.deepEqual(summary.entries.find(entry => entry.resultSeq === clone.seq), {
+    ...summary.entries.find(entry => entry.resultSeq === settled.seq), resultSeq: clone.seq,
+  })
+  assert.equal(verifyRetentionSummaryAgainstEvents(summary, [...events, ...suffix]), summary)
+
+  const changed = { ...clone, data: { ...clone.data, isError: true } }
+  const invalid = parse(apply(apply(prefix, prune), changed))
+  assert.equal(invalid.timeline.unavailableResultSeq, settled.seq)
+  assert.ok(invalid.timeline.retentionSummary.entries.every(entry => entry.resultSeq !== changed.seq))
+})
+
+test('folded native and unsuccessful REPL settlements cannot certify a successful run', () => {
+  const projection = createSessionLogProjection()
+  const events = [{ seq: 0, type: 'turn/start', data: {} }]
+  const nativeId = 'folded-native'
+  events.push({ seq: next(), type: 'tool/call', data: { name: 'read', callId: nativeId, arguments: '{}' } })
+  const nativeResult = { seq: next(), type: 'tool/result', data: { message: { source: { callId: nativeId } } } }
+  events.push(nativeResult)
+  const failedId = 'folded-failure'
+  events.push(call('throw new Error()', failedId))
+  const failedResult = result(failedId)
+  failedResult.data = { ...failedResult.data, isError: true, meta: {} }
+  events.push(failedResult)
+  for (let index = 0; index < 8; index += 1) {
+    const id = `after-failure-${index}`
+    events.push(call('throw new Error()', id))
+    const failed = result(id)
+    events.push({ ...failed, data: { ...failed.data, isError: true, meta: {} } })
+  }
+  const checkpoint = events.reduce((state, event) => projection.apply(state, event), projection.init())
+  const parsed = projection.stateSchema.parse(JSON.parse(JSON.stringify(checkpoint)))
+  assert.equal(parsed.timeline.lastSuccessfulRunIndex, undefined)
+  const summary = parsed.timeline.retentionSummary
+  for (const { seq } of [nativeResult, failedResult]) {
+    assert.ok(summary.entries.some(entry => entry.resultSeq === seq))
+    const entries = summary.entries.map(entry => entry.resultSeq === seq ? {
+      ...entry, publicationIndex: seq, publicationObservedIndex: seq, successfulRunIndex: seq,
+    } : entry)
+    const retentionSummary = extendSummary(undefined, entries)
+    const timeline = { ...parsed.timeline, retentionSummary, lastSuccessfulRunIndex: seq }
+    assert.throws(() => projection.stateSchema.parse({ ...parsed, timeline }), /retention summary disagrees/u)
+  }
+})
+
+test('an oversized successful cell restores its success position with an unavailable edit target', () => {
+  const projection = createSessionLogProjection()
+  const code = `return '${'x'.repeat(600 * 1024)}'`
+  for (const prefixCount of [0, 10]) {
+    const events = [{ seq: 0, type: 'turn/start', data: {} }]
+    for (let index = 0; index < prefixCount; index += 1) {
+      const id = `before-oversized-${index}`
+      events.push(call(`return ${index}`, id), result(id))
+    }
+    const id = 'oversized-success'
+    events.push(call(code, id), result(id))
+    const checkpoint = events.reduce((state, event) => projection.apply(state, event), projection.init())
+    const restored = projection.stateSchema.parse(JSON.parse(JSON.stringify(checkpoint)))
+    assert.equal(restored.timeline.lastSuccessfulRunIndex, events.at(-1).seq)
+    assert.equal(restored.timeline.compacted, prefixCount > 0)
+    assert.equal(restored.timeline.hotCellDropped, true)
+    assert.equal(restored.timeline.latestRun, undefined)
+    assert.equal(restored.timeline.editableRun, undefined)
+    let continued = restored
+    const parse = state => projection.stateSchema.parse(JSON.parse(JSON.stringify(state)))
+    for (let index = 0; index < 10; index += 1) {
+      const callId = `native-after-oversized-${index}`
+      continued = projection.apply(continued, { seq: next(), type: 'tool/call', data: { name: 'read', callId, arguments: '{}' } })
+      assert.equal(parse(continued).timeline.hotCellDropped, true)
+      continued = projection.apply(continued, { seq: next(), type: 'tool/result', data: { message: { source: { callId } } } })
+      assert.equal(parse(continued).timeline.hotCellDropped, true)
+    }
+    assert.ok(continued.timeline.retentionSummary.entries.some(entry => entry.resultSeq === events.at(-1).seq))
+    assert.equal(parse(projection.apply(continued, {
+      seq: next(), type: 'user/message', data: environmentResetMessage(), surfaceOp: 'append',
+    })).timeline.hotCellDropped, false)
+    continued = projection.apply(continued, call('return 42', 'fitting-success'))
+    continued = parse(projection.apply(continued, result('fitting-success')))
+    assert.equal(continued.timeline.hotCellDropped, false)
+    assert.equal(continued.timeline.editableRun.source, 'return 42')
+  }
+})
+
+test('a reconstructed older settlement cannot replace the selected oversized publication', () => {
+  const projection = createSessionLogProjection()
+  const start = { seq: 0, type: 'turn/start', data: {} }
+  const older = call('return 1', 'older-pending')
+  const omitted = result(older.data.callId)
+  const newer = call(`return '${'x'.repeat(600 * 1024)}'`, 'newer-oversized')
+  const settled = result(newer.data.callId)
+  const apply = (state, event) => projection.apply(state, event)
+  const parse = state => projection.stateSchema.parse(JSON.parse(JSON.stringify(state)))
+  const input = [start, older, newer, settled]
+  for (let nativeCount = 0; nativeCount <= 8; nativeCount += 8) {
+    const prefix = [...input]
+    for (let index = 0; index < nativeCount; index += 1) {
+      const callId = `read-before-reconstruction-${index}`
+      prefix.push({ seq: next(), type: 'tool/call', data: { name: 'read', callId, arguments: '{}' } },
+        { seq: next(), type: 'tool/result', data: { message: { source: { callId } } } })
+    }
+    const checkpoint = parse(prefix.reduce(apply, projection.init()))
+    assert.equal(checkpoint.timeline.compacted, nativeCount > 0)
+    const prune = { seq: next(), type: 'compaction/prune', data: { shadowedSeqs: [omitted.seq] } }
+    const reconstructed = { ...omitted, seq: next(), sourceEventSeqs: [omitted.seq],
+      surfaceOp: { op: 'replace', startSeq: omitted.seq, endSeq: omitted.seq } }
+    const edit = { seq: next(), type: 'tool/call',
+      data: { name: 'edit_run_code', callId: 'dispatch-edit', arguments: '{"edits":[]}' } }
+    const suffix = [prune, reconstructed, edit]
+    const restored = parse(suffix.reduce(apply, checkpoint))
+    const full = withFullRetention(() => [...prefix, ...suffix].reduce(apply, projection.init()))
+    assert.equal(restored.timeline.runSelectionIndex, full.timeline.latestRun.index)
+    assert.equal(restored.timeline.runSelectionIndex, settled.seq)
+    assert.equal(restored.timeline.latestRun, undefined)
+    assert.equal(restored.timeline.editableRun, undefined)
+    assert.equal(restored.timeline.hotCellDropped, true)
+    assert.equal(restored.timeline.editTargets[`k${edit.seq}`][1], null)
+    assert.equal(full.timeline.editTargets[`k${edit.seq}`][1].callSeq, newer.seq)
+    assert.throws(() => parse({ ...restored, timeline: { ...restored.timeline, runSelectionIndex: older.seq } }), /checkpoint/u)
+  }
+})
+
+test('a compacted checkpoint restores retained native settlements from their inline calls', () => {
+  const projection = createSessionLogProjection()
+  const events = [{ seq: 0, type: 'turn/start', data: {} }]
+  for (let index = 0; index < 12; index += 1) {
+    const callId = `native-${index}`
+    events.push({ seq: next(), type: 'tool/call', data: { name: 'read', callId, arguments: '{}' } },
+      { seq: next(), type: 'tool/result', data: { message: { source: { callId } } } })
+  }
+  const checkpoint = events.reduce((state, event) => projection.apply(state, event), projection.init())
+  const restored = projection.stateSchema.parse(JSON.parse(JSON.stringify(checkpoint)))
+  assert.ok(restored.timeline.retentionSummary.entries.length > 0)
+  assert.deepEqual(restored.timeline.executableCalls, {})
+  assert.equal(settlementList(restored.timeline).length, 8)
+  assert.equal(restored.timeline.lastSuccessfulRunIndex, undefined)
+
+  const code = 'return 42'
+  const suffix = [call(code, 'fits'), result('fits'),
+    { seq: next(), type: 'tool/call', data: { name: 'read', callId: 'native-suffix', arguments: '{}' } },
+    { seq: next(), type: 'tool/result', data: { message: { source: { callId: 'native-suffix' } } } }]
+  const continued = suffix.reduce((state, event) => projection.apply(state, event), restored)
+  const parsed = projection.stateSchema.parse(JSON.parse(JSON.stringify(continued)))
+  assert.equal(parsed.timeline.editableRun.source, code)
+  assert.equal(parsed.timeline.hotCellDropped, false)
+})
 
 test('compacted checkpoints retain every reset fact independently of the replay budget', () => {
   const projection = createSessionLogProjection({ replayBudgetBytes: 1 })
@@ -308,13 +582,14 @@ test('a dispatch fact drops the capture target the window digested', () => {
   // copy of the payload and fail its own round trip.
   const padding = 'z'.repeat(300 * 1024)
   const captured = call(`/* ${padding} */\nlet captured = 1`, 'captured')
+  const capturedResult = result('captured')
   const dispatch = { seq: next(), type: 'tool/ptc-dispatch-start', data: {
     rootCallId: 'captured', parentCallId: 'captured', subCallId: 'captured:ptc:1',
     name: 'edit_run_code', argumentsDigest: 'f'.repeat(64), argumentsBytes: 2048,
   } }
   const events = [
     captured,
-    result('captured'),
+    capturedResult,
     dispatch,
     call(`/* ${padding} */\nconst after = 2`, 'after'),
     result('after'),
@@ -367,9 +642,8 @@ test('a digested cluster keeps each claimed call as an identity instead of its w
 })
 
 test('a compaction summary is refused when any part of it cannot be proved', () => {
-  // Admission holds no session log, so a compacted checkpoint is admitted on the
-  // summary alone. Every part of that claim is checked here: the shape, the range,
-  // the retained window above the boundary, and one record per dropped cluster.
+  // Admission checks the summary shape, range, distinct folded and retained
+  // identities, and a record for each folded result.
   const events = []
   const payload = 'x'.repeat(2048)
   for (let index = 0; index < 12; index += 1) {
@@ -388,9 +662,9 @@ test('a compaction summary is refused when any part of it cannot be proved', () 
     [{ ...summary, count: 0 }, /invalid PTC session-log projection retention summary/u],
     [{ ...summary, fromSeq: summary.toSeq + 1 }, /invalid PTC session-log projection retention summary/u],
     [null, /invalid PTC session-log projection retention summary/u],
-    // The retained window must sit strictly above the boundary.
-    [{ ...summary, fromSeq: retainedSeqs[0], toSeq: retainedSeqs[0] }, /below its retention boundary/u],
-    // Each dropped cluster needs one ordered record, and the range has to agree with
+    // A result identity cannot be both folded and retained.
+    [extendSummary(summary, [{ ...summary.entries[0], resultSeq: retainedSeqs[0] }]), /also retains settlement/u],
+    // Each folded result needs one ordered record, and the range has to agree with
     // the records instead of being stated twice.
     [{ ...summary, entries: 'records' }, /inconsistent PTC session-log projection retention summary/u],
     [{ ...summary, entries: summary.entries.slice(0, -1) }, /inconsistent PTC session-log projection retention summary/u],
@@ -435,6 +709,10 @@ test('a caller holding the log proves the recorded summary chain instead of trus
   assert.throws(() => verifyRetentionSummaryAgainstEvents({ ...summary, chainDigest: 'b'.repeat(64) }, lastHistory),
     /inconsistent PTC session-log projection retention summary/u)
   assert.throws(() => verifyRetentionSummaryAgainstEvents({ ...summary, count: summary.count + 1 }, lastHistory),
+    /inconsistent PTC session-log projection retention summary/u)
+  const entries = summary.entries.map((entry, index) => index === 0
+    ? { ...entry, successfulRunIndex: entry.successfulRunIndex - 1 } : entry)
+  assert.throws(() => verifyRetentionSummaryAgainstEvents({ ...summary, entries, chainDigest: chainOfEntries(entries) }, lastHistory),
     /inconsistent PTC session-log projection retention summary/u)
   // The same check refuses a range the log never dropped, so an empty claim is not
   // proved by vacuous agreement.
@@ -481,43 +759,4 @@ test('an edit refolds the settlement its summary describes and refuses a disagre
   assert.equal(unnamed.mismatch, false)
   // A caller without events gets no run and no disagreement claim.
   assert.deepEqual(refoldEditableSettlement(undefined, summary), { run: undefined, mismatch: false })
-})
-test('a summary commits its chain in result order, whatever order the drops arrive in', async () => {
-  const { extendSummary, chainOfEntries } = await import('../internal/projection-retention.js')
-  const entry = resultSeq => ({ resultSeq, callSeq: resultSeq + 1000, argumentsDigest: 'a'.repeat(64) })
-  const first = extendSummary(undefined, [entry(30), entry(10)])
-  assert.deepEqual(first.entries.map(record => record.resultSeq), [10, 30])
-  assert.equal(first.chainDigest, chainOfEntries(first.entries),
-    'the recorded chain is the chain of its own records')
-  // A drop that lands inside the committed window cannot extend the chain: the same
-  // records in the same order must commit the same digest admission recomputes.
-  const second = extendSummary(first, [entry(20)])
-  assert.deepEqual(second.entries.map(record => record.resultSeq), [10, 20, 30])
-  assert.equal(second.chainDigest, chainOfEntries(second.entries),
-    'an interleaved drop re-commits the chain over the sorted records')
-  // Drops that continue the tail keep extending incrementally.
-  const third = extendSummary(second, [entry(40)])
-  assert.equal(third.chainDigest, chainOfEntries(third.entries))
-})
-
-test('a recorded successful run that only the summary can account for still admits', () => {
-  // Pruning drops a folded settlement's publication payload but keeps its index, so no
-  // retained settlement can certify the run the fold recorded. The retention summary is
-  // the surviving record of how far the dropped window reached: an index inside it is
-  // admissible, an index past it is not.
-  const events = []
-  for (let index = 0; index < 12; index += 1) {
-    const id = `summary-accounted-${index}`
-    events.push(call(`return ${index}`, id), result(id))
-  }
-  const state = fold(events)
-  const summary = state.retentionSummary
-  assert.ok(summary !== undefined, 'the cluster window folded the older cells')
-  const recorded = JSON.parse(JSON.stringify(state))
-  recorded.lastSuccessfulRunIndex = summary.toSeq
-  validateSessionTimelineState(recorded)
-  const beyond = JSON.parse(JSON.stringify(state))
-  beyond.lastSuccessfulRunIndex = summary.toSeq + 1000
-  assert.throws(() => validateSessionTimelineState(beyond), /checkpoint/u,
-    'an index past the recorded window is still refused')
 })

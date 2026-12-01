@@ -192,6 +192,8 @@ Within the supported range of the plugin's graph IPC, program arguments, results
 
 Session state is not permanent memory: after a restart or context compaction, only state verifiable from session records whose provenance remains in the model's context is retained, and everything else is discarded with a diagnostic, continuing in an empty environment when necessary. Missing or damaged session records produce an explicit error instead of being treated as a successfully recovered empty session. Recovery neither redispatches recorded native-tool calls nor reverses historical external effects; see the [runtime reference](docs/runtime-reference.md) for its evidence and limits.
 
+Long sessions can load from their pruned log projection cache and skip folding the full log on each load. After an upgrade, the Host rebuilds older projection caches from the log.
+
 An explicit Host environment reset clears session variables, named checkpoints and edit targets, including after restart or fork. Completed external effects remain, and global binding configuration stays active.
 
 ## Boundaries

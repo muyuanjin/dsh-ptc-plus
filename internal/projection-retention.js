@@ -160,28 +160,35 @@ export function byteLength(value) {
 /**
  * Identity of one settlement for the retention summary.
  *
- * A dropped settlement keeps three facts: its result position, its call position
- * and the digest of the argument text the log still holds. Those three are exactly
- * what a fold of the session log can reproduce, so the chain over them can be
- * recomputed from the log; the normalized digest is recorded for diagnostics but
- * stays out of the chain, because a settlement that was compacted earlier recorded
- * only its payload digest rather than the normalized object itself.
+ * A dropped settlement keeps its result and call sequences, the digest of the
+ * original arguments, the content-independent result identity, and the timeline
+ * positions of any publication and its success.
+ * A fold of the session log can reproduce these facts even after payload pruning.
  */
-export function summaryEntry(settlement, resultSeq) {
-  return {
+export function summaryEntry(settlement, resultSeq, successfulRunIndex) {
+  return chainEntry({
     resultSeq,
     callSeq: settlement?.call?.seq,
     argumentsDigest: settlement?.call?.data?.argumentsDigest ?? digestOf(settlement?.call?.data?.arguments ?? null),
-    normalizedDigest: settlement?.normalized?.payloadDigest ?? digestOf(settlement?.normalized ?? null),
-  }
+    resultIdentity: settlement?.identity,
+    publicationIndex: settlement?.publication?.index,
+    publicationObservedIndex: settlement?.publication?.index === undefined ? undefined : settlement.observedIndex,
+    successfulRunIndex,
+  })
 }
 
 /** The part of an entry the chain commits to: reproducible from the log alone. */
-function chainEntry(entry) {
-  return { callSeq: entry.callSeq, resultSeq: entry.resultSeq, argumentsDigest: entry.argumentsDigest }
+function chainEntry({
+  callSeq, resultSeq, argumentsDigest, resultIdentity, publicationIndex, publicationObservedIndex, successfulRunIndex,
+}) {
+  return { callSeq, resultSeq, argumentsDigest,
+    ...(resultIdentity === undefined ? {} : { resultIdentity }),
+    ...(publicationIndex === undefined ? {} : { publicationIndex, publicationObservedIndex }),
+    ...(successfulRunIndex === undefined ? {} : { successfulRunIndex }) }
 }
 
 const EMPTY_CHAIN = digestOf(null)
+const byResultSeq = (left, right) => left.resultSeq - right.resultSeq
 
 /**
  * Extend a chained retention summary with the settlements it just dropped.
@@ -196,54 +203,37 @@ const EMPTY_CHAIN = digestOf(null)
  */
 export function extendSummary(previous, entries) {
   if (entries.length === 0) return previous
-  const records = [...(previous?.entries ?? [])]
-  let chain = previous?.chainDigest ?? EMPTY_CHAIN
-  let count = previous?.count ?? 0
-  let fromSeq = previous?.fromSeq
-  let toSeq = previous?.toSeq
-  // The chain is committed in result order, the same order `chainOfEntries` walks when
-  // admission recomputes it. Accumulating in arrival order and sorting afterwards left
-  // the two sides disagreeing whenever a drop arrived out of sequence.
-  for (const entry of entries) records.push(chainEntry(entry))
-  records.sort((left, right) => left.resultSeq - right.resultSeq)
-  const continuesTail = previous === undefined || previous === null
-    || Math.min(...entries.map(entry => entry.resultSeq)) > (previous.toSeq ?? -Infinity)
-  if (continuesTail) {
-    // Drops that all land past the recorded tail extend the chain in place.
-    for (const record of records.slice(previous?.entries?.length ?? 0)) {
-      chain = digestOf({ chain, entry: record })
-      count += 1
-      fromSeq = fromSeq === undefined ? record.resultSeq : Math.min(fromSeq, record.resultSeq)
-      toSeq = toSeq === undefined ? record.resultSeq : Math.max(toSeq, record.resultSeq)
-    }
-  } else {
-    // A drop that lands inside the committed window re-commits the whole chain, because
-    // no prefix of it can stay valid once a record is inserted before its successor.
-    chain = EMPTY_CHAIN
-    count = 0
-    fromSeq = undefined
-    toSeq = undefined
-    for (const record of records) {
-      chain = digestOf({ chain, entry: record })
-      count += 1
-      fromSeq = fromSeq === undefined ? record.resultSeq : Math.min(fromSeq, record.resultSeq)
-      toSeq = toSeq === undefined ? record.resultSeq : Math.max(toSeq, record.resultSeq)
-    }
+  const added = entries.map(chainEntry).sort(byResultSeq)
+  const records = [...(previous?.entries ?? []), ...added]
+  const extendsTail = added[0].resultSeq > (previous?.toSeq ?? -1)
+  if (!extendsTail) records.sort(byResultSeq)
+  return {
+    fromSeq: records[0].resultSeq,
+    toSeq: records.at(-1).resultSeq,
+    count: records.length,
+    chainDigest: extendsTail ? chainOfEntries(added, previous?.chainDigest) : chainOfEntries(records),
+    entries: records,
   }
-  return { fromSeq, toSeq, count, chainDigest: chain, entries: records }
 }
 
 /** Recompute the chain committed by a summary's own records. */
-export function chainOfEntries(records) {
-  let chain = EMPTY_CHAIN
-  for (const record of records) chain = digestOf({ chain, entry: { callSeq: record.callSeq, resultSeq: record.resultSeq, argumentsDigest: record.argumentsDigest } })
+export function chainOfEntries(records, chain = EMPTY_CHAIN) {
+  for (const record of records) chain = digestOf({ chain, entry: chainEntry(record) })
   return chain
 }
 
 /** The record a dropped cluster must match when it is refolded from the log. */
 export function summaryRecordOf(summary, resultSeq) {
   if (!isPlainRecord(summary) || !Array.isArray(summary.entries)) return undefined
-  return summary.entries.find(record => record?.resultSeq === resultSeq)
+  let start = 0
+  let end = summary.entries.length
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2)
+    if (summary.entries[middle]?.resultSeq < resultSeq) start = middle + 1
+    else end = middle
+  }
+  const record = summary.entries[start]
+  return record?.resultSeq === resultSeq ? record : undefined
 }
 
 // Pruning asks for the size of the same payloads repeatedly. A settlement is replaced

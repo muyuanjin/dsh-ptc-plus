@@ -354,6 +354,11 @@
         "recovery boundaries admit only proved actual derived start identities, retain their parent and later valid carrier, and cold recovery never redispatches contracted effects",
         "derived source visibility follows the shared proved root-result timeline rather than historical call ID lookup",
         "tip delivery positions survive earlier reconstructed success",
+        "retention folds all result identities sharing an aged-out call and commits the folded success positions in result sequence order against separately retained settlement digests",
+        "an exact replacement of a folded result inherits its settlement identity and success position without creating an unknown boundary",
+        "a source digestion notice survives native settlements and checkpoint folds until the next publication or an environment reset",
+        "the selected publication position survives missing source and a later reconstruction of an older result cannot claim the edit target",
+        "checkpoint admission preserves publication success with digested source and validates native settlements by their inline call evidence",
         "raw execution ancestry is qualified against exact derived assistant source at the same immutable observation cut; pure message projection contracts live, cold and fork state",
         "cold REPL inventory uses the journal timeline settlement owner and optional-source-free callId pairing; actual result/image projections preserve exact assistant-source eligibility",
         "v11 exact per-cell executionCwd and v1-v10 historical directory fallback remain distinct from the new request directory",
@@ -386,7 +391,7 @@
         "legacy-v1",
         "protected-v1",
         "stateful-v1",
-        "ptcPlusSessionLog-state-v1..v16"
+        "ptcPlusSessionLog-state-v1..v17"
       ],
       "platforms": [
         "all supported hosts"

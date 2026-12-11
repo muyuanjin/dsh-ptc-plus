@@ -9,7 +9,6 @@ import {
 } from './binding-adoption.js'
 // Namespace import: the record writer is one public surface of the host, and the module
 // load must not depend on a named export that a future release could rename.
-import * as dshSession from '@deepseek-ai/dsh-session'
 import { RPC_CONTRACTS } from './rpc-contract.js'
 import { randomUUID } from 'node:crypto'
 import { dirname } from 'node:path'
@@ -25,7 +24,7 @@ import {
 import { BINDING_SUBMISSION, bindingAuthoringInstructions } from './user-binding-authoring.js'
 import { bindingActionNotice, USER_BINDING_DRAFT_META_KEY } from './user-binding-draft-projection.js'
 import { bindingModelPreferences } from './user-binding-model-context.js'
-import { sessionEvents } from './session-events.js'
+import { appendSessionPluginRecord, sessionEvents } from './session-events.js'
 import { processExitDescription } from './failure-reporting.js'
 import { decodeValue } from './value-wire.js'
 import { valueLimitsFromConfig } from './value-wire-schema.js'
@@ -238,8 +237,7 @@ export function createUserBindingsOwner(ctx, options = {}) {
   // The host's writer for a fact that belongs in the log but not on the model-visible
   // surface. Every supported release publishes it, so an adoption decision is taken when
   // it is made instead of waiting for a step to carry a message.
-  const appendRecord = typeof options.appendRecord === 'function' ? options.appendRecord
-    : typeof dshSession.appendPluginRecord === 'function' ? dshSession.appendPluginRecord : undefined
+  const appendRecord = typeof options.appendRecord === 'function' ? options.appendRecord : appendSessionPluginRecord
   const sessionAgents = new Map()
   const sessionGenerations = new Map()
   const agentLifecycles = new WeakMap()

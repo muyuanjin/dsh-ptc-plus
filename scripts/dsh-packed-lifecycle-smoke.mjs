@@ -5,7 +5,9 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { executeHostTool, hostSessionPersistencePlugin, ptcPresentation } from './dsh-host-contract.mjs'
+import {
+  executeHostTool, hostSessionFixture, hostSessionPersistencePlugin, hostToolStep, ptcPresentation, ptcPresentationRows,
+} from './dsh-host-contract.mjs'
 
 // All imports resolve from the extracted npm consumer, never the source checkout.
 const require = createRequire(join(process.cwd(), 'package.json'))
@@ -15,13 +17,14 @@ const { default: Loader } = await load('@deepseek-ai/cordis-plugin-loader')
 const { loadOverlayPatches, composeEntries, mountRootInclude } = await load('@deepseek-ai/dsh-app-boot')
 const { ToolRuntime, defineTool } = await load('@deepseek-ai/dsh-tools')
 const { SystemPrompt } = await load('@deepseek-ai/dsh-system-prompt')
-const { SessionStore } = await load('@deepseek-ai/dsh-session')
+const { SessionStore, prepare } = await hostSessionFixture(load)
 const { SessionQueryEngine } = await load('@deepseek-ai/dsh-session-query')
 const { SessionProjectionRegistry } = await load('@deepseek-ai/dsh-session-projection')
 const { agentEvents } = await load('@deepseek-ai/dsh-agent')
 const jsonl = await load('@deepseek-ai/dsh-session-persistence-jsonl')
 const { createScope } = await load('@deepseek-ai/dsh-scope')
-const { buildForkSeed } = await load('@deepseek-ai/dsh-session/fork')
+const sessionApi = await load('@deepseek-ai/dsh-session')
+const { buildForkSeed } = typeof sessionApi.buildForkSeed === 'function' ? sessionApi : await load('@deepseek-ai/dsh-session/fork')
 const { createAssistantMessage, createToolResultMessage, createUserMessage } = await load('@deepseek-ai/dsh-llm')
 const pluginManifest = require.resolve('dsh-ptc-plus/package.json')
 const manifest = JSON.parse(readFileSync(pluginManifest, 'utf8'))
@@ -35,14 +38,15 @@ const baseRequire = createRequire(require.resolve('@deepseek-ai/dsh/package.json
 const base = dirname(baseRequire.resolve('@deepseek-ai/dsh-base/package.json'))
 const official = composeEntries([loadOverlayPatches('dsh', join(base, 'cordis.patch.yml'))])
 const presentation = ptcPresentation(ToolRuntime)
+const ptcRow = ptcPresentationRows(presentation).find(row => row.disabled === false)
 const publicOwners = ['subprocess', 'sandbox', 'sandbox-policy', 'working-directory', 'ptc-runtime',
-  ...(presentation.kind === 'executor' ? ['tool-executor-ptc'] : [])]
+  ...(ptcRow === undefined ? [] : [ptcRow.id])]
 const selected = publicOwners.map(id => {
   const row = official.find(entry => entry.id === id)
   assert.ok(row, `official base composition lacks ${id}`)
   return { ...row,
     ...(id === 'sandbox-policy' ? { config: { ...row.config, mode: 'danger-full-access' } } : {}),
-    ...(id === 'tool-executor-ptc' ? { disabled: false } : {}),
+    ...(id === ptcRow?.id ? ptcRow : {}),
   }
 })
 const patch = loadOverlayPatches('dsh', join(dirname(pluginManifest), manifest.dsh.bundle.patch))
@@ -81,7 +85,7 @@ try {
     await writeFile(join(directory, 'input.txt'), String(index + 1))
   }
   const sessions = root.get('sessions')
-  let session = sessions.prepare('packed-computation', { meta: { cwd: directories[0] } })
+  let session = prepare(sessions, 'packed-computation', { meta: { cwd: directories[0] } })
   const persistence = root.get('sessionPersistence')
   const storeUnpublished = async (candidate, handle, storedCount = 0) => {
     const suffix = []
@@ -110,7 +114,8 @@ try {
   const invoke = async (name, callId, args) => {
     step++
     session.append('step/start', { turn, step })
-    const assembly = await root.get('systemPrompt').assemble({ agent, scope: agent, signal: agent.signal })
+    const toolStep = await hostToolStep(load, root.get('tools'), agent)
+    const assembly = await root.get('systemPrompt').assemble({ agent, scope: agent, signal: agent.signal, toolStep })
     await agentEvents(root, agent).waterfall('agent/pre-step', {
       agent, messages: [], turn, step, signal: agent.signal,
     }, async () => ({ kind: 'enter', messages: [] }))
@@ -136,7 +141,7 @@ try {
         { type: 'chunk', time: 2, chunk: { type: 'tool-call-end', index: 0, id: callId } }],
     }, { surfaceOp: 'append' })
     const call = session.append('tool/call', { turn, step, name, callId, arguments: encoded })
-    const result = await executeHostTool(root.get('tools'), { agent, signal: agent.signal, name, callId, arguments: args })
+    const result = await executeHostTool(root.get('tools'), { agent, signal: agent.signal, name, callId, arguments: args, toolStep })
     session.append('tool/result', { turn, step,
       message: createToolResultMessage({ callId, content: result.content, isError: result.isError }),
       ...(result.meta === undefined ? {} : { meta: result.meta }), ...(result.error === undefined ? {} : { error: result.error }),
@@ -224,7 +229,7 @@ try {
     derivedEditorAccepted: false, derivedEditorScheduled: false })
   const first = await invoke('run_code', 'packed-first', { code: "import {value as earlier} from './value.mjs'; const loadEarlier=()=>import('./value.mjs'); let shared=await tools.packed_echo({value:40}); return [earlier,shared,process.cwd()]", description: 'Initialize computation' })
   assert.equal(root.tools.get('edit_run_code'), undefined, 'editor must remain scoped to the agent')
-  assert.ok(root.tools.get('edit_run_code', agent))
+  if (presentation.kind !== 'root-registry') assert.ok(root.tools.get('edit_run_code', agent))
   assert.equal(first.isError, false, JSON.stringify(first))
   assert.deepEqual(first.value, { logs: [], result: [1, 40, directories[0]] })
   await root.get('workingDirectory').set(agent, directories[1], agent.signal)
@@ -385,7 +390,7 @@ try {
   const parentSession = session
   const parentDetach = detach
   const parentWriter = writer
-  session = sessions.prepare('packed-edit-policy', { meta: { cwd: directories[0] } })
+  session = prepare(sessions, 'packed-edit-policy', { meta: { cwd: directories[0] } })
   writer = await persistence.create(session.header)
   await storeUnpublished(session, writer)
   detach = sessions.enter(session); sessions.announce(session)
@@ -439,7 +444,7 @@ try {
     replacementRetained: true, blockRetained: true, blockedContextsDiscarded: true })
   session.append('turn/end', { turn, reason: { kind: 'completed' } }); await sessions.flush(session)
   await scopes.at(-1).dispose(); detach(); await writer.close()
-  session = sessions.prepare('packed-durable', { meta: { cwd: directories[0] } })
+  session = prepare(sessions, 'packed-durable', { meta: { cwd: directories[0] } })
   writer = await persistence.create(session.header)
   await storeUnpublished(session, writer)
   detach = sessions.enter(session); sessions.announce(session)
@@ -466,7 +471,7 @@ try {
   assert.equal(nativeCalls, 2)
   session.append('turn/end', { turn, reason: { kind: 'completed' } }); await sessions.flush(session)
   const seed = buildForkSeed(Array.from({ length: session.seq }, (_, seq) => session.eventAt(seq)), session.seq - 1)
-  const fork = sessions.prepare('packed-cold-fork', { seed, inheritedEventCount: session.seq,
+  const fork = prepare(sessions, 'packed-cold-fork', { seed, inheritedEventCount: session.seq,
     meta: { cwd: directories[0], parentSession: session.id, isSeeded: true } })
   const forkWriter = await persistence.create(fork.header, { inheritedEventCount: fork.inheritedEventCount })
   await storeUnpublished(fork, forkWriter); await forkWriter.close()
@@ -474,8 +479,8 @@ try {
   const forkReader = await persistence.open(fork.id, 'read')
   const forkStored = await forkReader.read(); const forkHeader = forkReader.header
   const forkInherited = forkReader.inheritedEventCount; await forkReader.close()
-  session = sessions.prepare(fork.id, { seed: forkStored.events, meta: forkHeader,
-    inheritedEventCount: forkInherited, eventState: forkStored.eventState })
+  session = prepare(sessions, fork.id, { seed: forkStored.events, meta: forkHeader,
+    inheritedEventCount: forkInherited, eventState: forkStored.eventState, mode: 'restore' })
   writer = await persistence.open(session.id, 'write')
   await storeUnpublished(session, writer, forkStored.events.length)
   detach = sessions.enter(session); sessions.announce(session)
@@ -522,8 +527,8 @@ try {
     const resetReader = await persistence.open(session.id, 'read')
     const resetStored = await resetReader.read(); const resetHeader = resetReader.header
     const resetInherited = resetReader.inheritedEventCount; await resetReader.close()
-    session = sessions.prepare(session.id, { seed: resetStored.events, meta: resetHeader,
-      inheritedEventCount: resetInherited, eventState: resetStored.eventState })
+    session = prepare(sessions, session.id, { seed: resetStored.events, meta: resetHeader,
+      inheritedEventCount: resetInherited, eventState: resetStored.eventState, mode: 'restore' })
     writer = await persistence.open(session.id, 'write')
     await storeUnpublished(session, writer, resetStored.events.length)
     detach = sessions.enter(session); sessions.announce(session)
@@ -538,6 +543,8 @@ try {
     assert.equal(nativeCalls, 2, 'reset recovery must not redispatch old effects')
     record('explicit-host-reset', { passed: true, clearedVariables: true, clearedCheckpoints: true,
       retiredEditTarget: true, persistedColdRecovery: true, redispatchedEffects: 0 })
+  } else {
+    record('explicit-host-reset', { skipped: true, reason: 'The Host exposes no selected registry reset entry.' })
   }
   session.append('turn/end', { turn, reason: { kind: 'completed' } }); await sessions.flush(session)
   await scopes.at(-1).dispose(); detach(); await writer.close()
@@ -548,7 +555,8 @@ try {
   const reader = await persistence.open(session.id, 'read')
   const stored = await reader.read(); const header = reader.header; const inherited = reader.inheritedEventCount
   await reader.close()
-  session = sessions.prepare(session.id, { seed: stored.events, meta: header, inheritedEventCount: inherited, eventState: stored.eventState })
+  session = prepare(sessions, session.id, { seed: stored.events, meta: header,
+    inheritedEventCount: inherited, eventState: stored.eventState, mode: 'restore' })
   writer = await persistence.open(session.id, 'write')
   await storeUnpublished(session, writer, stored.events.length)
   detach = sessions.enter(session); sessions.announce(session)

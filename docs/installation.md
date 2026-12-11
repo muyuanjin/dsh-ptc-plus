@@ -2,13 +2,13 @@
 
 PTC Plus requires Node.js `^22.19.0 || >=24.0.0` and targets the latest available DSH release with TypeScript PTC mode. The runtime must also meet the selected Host's own Node.js requirement, which may be stricter than the plugin's range. Historical interface branches are retained through capability detection, without promising a fully verified earlier Host installation; when both generations expose competing presentation evidence, the current DSH contract wins. DSH checks the declared compatibility range before loading the plugin; runtime interface selection follows those live extension surfaces.
 
-The package declares `engines.dsh: ">=0.2.1-0 <0.2.3"` for DSH's plugin compatibility preflight. DSH evaluates that range, including prereleases, before loading the plugin. Public capability checks and packed Host contracts establish integration within the range; the declaration does not claim that every matching release has been tested. Host-owned service packages are peers of the plugin because the host supplies them; the PTC tool executor is an optional peer, because a host that keeps tool presentation in its registry does not publish that package at all.
+The package declares `engines.dsh: ">=0.2.1-0 <0.2.3"` for DSH's plugin compatibility preflight. DSH evaluates that range, including prereleases, before loading the plugin. Public capability checks and packed Host contracts establish integration within the range. Host-owned service packages are peers of the plugin. DSH releases supply their own PTC presentation package, so the PTC tool executor and PTC root registry packages are optional peers.
 
 The worker uses the Host's Node executable. Startup verifies native REPL framing, imports, syntax failures, synchronous throws, awaited rejections, and original return values. The adapter combines public eval callbacks with domain error events before REPL formatting; a source-end witness distinguishes empty completion from falsy rejection. A failed or timed-out probe reports a runtime prerequisite failure before user code executes. The plugin engine range and the Host's engine range are separate requirements; CI exercises Node 22.19, 24, and 26, without claiming that untested future releases have already passed.
 
 Install the plugin into the profile that actually runs the target DSH surface. Do not assume a profile named `default` is active.
 
-DSH `0.2.2-rc.5` requires Node.js `>=24.9.0`. The `0.2.3-alpha.2` prerelease requires Node.js `^24.22.3 || >=26.13.1` and restores startup with its updated Cordis Loader dependency. Both official npm distributions pass the packed session execution, recovery, and provider handback checks on Node.js 24.22.3.
+DSH `0.2.2-rc.5` requires Node.js `>=24.9.0`. The `0.2.3-alpha.4` prerelease requires Node.js `^24.22.3 || >=26.13.1`. Both official npm distributions pass the packed local session execution, cold-fork recovery, and provider handback checks on Node.js 24.22.3. The experiment that runs tools through SSH is outside these checks.
 
 ## Compatibility and Authority
 
@@ -50,6 +50,19 @@ The plugin declares a bounded `engines.dsh` range for manifest admission and lea
 | Legacy session event arrays and V0 boundary migration | Read-only fixtures preserve historical ancestry and file conversion through the shared event transition. Removal can discard reconstructable older sessions; malformed arrays are diagnosed, and format conversion does not prove a complete older Host's live behavior. |
 
 Capabilities select behavior, never a release number. Historical fixture success is not packed-Host evidence. Full Host smoke is bounded to its selected graph, and a clean build is not live browser activation. Public provider composition supports frozen original execution instances without changing their descriptors. The result bridge requires mutable registered tool definitions ([ADR 0028](adr/0028-attach-to-the-host-ptc-execution-seam.md)); frozen tool definitions remain unsupported. The public admission boundary uses DSH's published `ptc` mode: `run_code` is the sole top-level transport, and the agent-scoped editor is invoked through `tools.edit_run_code` inside a program ([ADR 0005](adr/0005-temporary-rejected-cell-edit-transport.md#public-integration-status)). Packed lifecycle evidence covers actual nested admission, derived execution, persisted recovery and provider handback on its installed channel host graph; an internal fixture or provider seam probe alone does not establish that compatibility. Proven native miscalls are normalized before Host dispatch; an unnormalized root call can reach approval before the plugin rejects it.
+
+### Scoped PTC tool registry
+
+On DSH hosts with scoped tool registries, the built-in PTC preset supports continuous `run_code`, `tools.edit_run_code`, global bindings, and the Host's typed program tools through the normal PTC Plus installation. The stock root exposes `run_code` through the tools service and publishes its program SDK as rendered text. Pass `{}` explicitly to tools that accept empty input. Inferring an omitted empty argument, capability discovery and rules, capability statistics and description recovery, misplaced native-call repair, and the Cordis companion need the structured program tool definitions.
+
+Use a preset override to make those definitions available. In the PTC preset's `config.plugins` list, change the existing PTC registry row's `name` to `dsh-ptc-plus/ptc-root-adapter`. Keep the preset ID `ptc` for the REPL tab and preserve the row's `id`, any call-limit configuration, and the other preset entries. Reload the profile and select PTC mode in DSH.
+
+```yaml
+- id: tool-registry-ptc
+  name: dsh-ptc-plus/ptc-root-adapter
+```
+
+A standalone Cordis composition can use the same row in its PTC scope. Each scope accepts one root. The adapter mounts DSH's official `PtcToolRegistry` and reads the public binding definitions for the selected step. For the Cordis companion, use the row in the `cordis` preset's scope and preserve its program `skill` tool. A Web profile patch that supplies a preset's `config.plugins` replaces its full list, so copy the whole intended composition when overriding a built-in preset.
 
 ## npm Release
 

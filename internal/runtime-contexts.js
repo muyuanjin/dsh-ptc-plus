@@ -1,9 +1,9 @@
 import { Context } from '@deepseek-ai/cordis'
 import { latestRecoveryTip, runtimeHistoryForView } from './recovery-tips.js'
 import { HOT_CELL_DROPPED, HOT_CELL_DROPPED_EN } from './projection-retention.js'
-import { foldSurface, deriveEventMessage, snapshotSessionEvent } from '@deepseek-ai/dsh-session'
+import { deriveEventMessage, snapshotSessionEvent } from '@deepseek-ai/dsh-session'
 import { currentSessionMessageProjections } from '@deepseek-ai/dsh-session-format-catalog/message-projections'
-import { readSessionLog } from './session-events.js'
+import { foldSessionSurface, readSessionLog } from './session-events.js'
 import { JOURNAL_KEY } from './session-journal.js'
 import { projectSessionLog, runtimeMessageFacts, systemPromptSnapshotSections } from './session-log-view.js'
 import {
@@ -15,7 +15,8 @@ import {
 
 const REWRITE_FEEDBACK = 'tools:ptc-plus-rewrite-info'
 const CORDIS_RECOVERY = 'tools:ptc-plus-cordis-recovery'
-const CORDIS_RECOVERY_TEXT = 'Recorded Cordis values in the recovered REPL are historical data, not proof that process-local Plugins, Runs, approvals, or Inspect observations still exist in the current DSH process. Before relying on prior Cordis IDs, state, or capability data, follow the current Cordis owner guidance and call the live read-only Cordis Inspect bindings through `tools.*`; do not rerun mutating Cordis calls merely to reconstruct history.'
+const CORDIS_RECOVERY_TEXT = 'Recorded Cordis values in the recovered REPL are historical data, not proof that process-local Plugins, Runs, approvals, or Inspect observations still exist in the current DSH process. Do not rerun mutating Cordis calls merely to reconstruct history.'
+const CORDIS_INSPECT_GUIDANCE = 'Before relying on prior Cordis IDs, state, or capability data, follow the current Cordis owner guidance and call the live read-only Cordis Inspect bindings through `tools.*`.'
 
 // A historical plugin result proves that this provider was used, not that its
 // bindings remain known, recoverable, initialized or currently alive.
@@ -63,14 +64,14 @@ export async function handBackRuntimeSessions(ctx, owners) {
         const definitions = new Map(currentSessionMessageProjections.map(item => [item.type, item]))
         for (const definition of sessions.messageProjections ?? []) definitions.set(definition.type, definition)
         const projections = [...definitions.values()]
-        const surface = foldSurface(stored.events, projections)
+        const surface = foldSessionSurface(stored.events, projections)
         const messages = surface.nodes.map(seq => deriveEventMessage(stored.events[seq], surface.projectedMessages)).filter(Boolean)
         if (!projectRuntimeAvailability(messages, false, hadPluginComputation({ events: stored.events }))) continue
         // This is a new fact from the releasing provider, not a Session resume.
         // The exclusive writer's next offset owns the new event's identity.
         const event = snapshotSessionEvent({ type: 'user/message', seq: stored.events.length, time: Date.now(),
           data: runtimeAvailabilityMessage('unloaded'), surfaceOp: 'append' })
-        foldSurface([...stored.events, event], projections)
+        foldSessionSurface([...stored.events, event], projections)
         await handle.append([event])
         await handle.flush()
       } finally { await handle.close() }
@@ -101,7 +102,8 @@ export function sessionRuntimeContexts(agent, tipConfig, options = {}) {
   const rewrite = continuationFeedback(view)
   const tip = latestRecoveryTip(view, tipConfig)
   const cordisRecovery = options.cordisRecoveryRequired?.(view) === true
-    ? { name: CORDIS_RECOVERY, text: CORDIS_RECOVERY_TEXT }
+    ? { name: CORDIS_RECOVERY, text: options.cordisInspectAvailable === true
+      ? `${CORDIS_RECOVERY_TEXT} ${CORDIS_INSPECT_GUIDANCE}` : CORDIS_RECOVERY_TEXT }
     : undefined
   return Object.freeze({
     contexts: Object.freeze([

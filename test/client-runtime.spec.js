@@ -6682,6 +6682,34 @@ test('tool rows mark an auto-filled summary without rewriting the recorded call'
   expect(summary.getAttribute('title')).toBe(SETTINGS_COPY.en['tool.descriptionGenerated'])
 })
 
+test('the enhanced run_code row takes precedence over the Host row until disabled', async () => {
+  const block = { kind: 'tool-result', callId: 'call-1',
+    call: { name: 'run_code', argsRaw: JSON.stringify({ code: 'return 42' }) },
+    content: [{ type: 'text', text: '42' }], isError: false, subCalls: [] }
+  const { runtime, settings, value, feature } = await fixture({ tool: { toolName: 'run_code', block } })
+  await runtime.mount({ inject: ['slots'], apply(ctx) {
+    ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({
+      name: 'tool.call.toolview', key: 'run_code',
+    }, () => React.createElement('span', null, 'Native run_code row')))
+  } })
+  const view = runtime.renderRoot()
+  await runtime.flush()
+  expect(view.container.querySelector('.ptcPlusTool')).not.toBeNull()
+  expect(view.queryByText('Native run_code row')).toBeNull()
+
+  settings.publish({ value: { ...value, enhancedToolView: false } })
+  await runtime.flush()
+  expect(view.queryByText('Native run_code row')).not.toBeNull()
+  expect(view.container.querySelector('.ptcPlusTool')).toBeNull()
+
+  settings.publish({ value })
+  await runtime.flush()
+  expect(view.container.querySelector('.ptcPlusTool')).not.toBeNull()
+  await feature.dispose()
+  await runtime.flush()
+  expect(view.queryByText('Native run_code row')).not.toBeNull()
+})
+
 test('activates through the preceding settingsScope transport', async () => {
   const { runtime } = await fixture({ settingsTransport: 'settingsScope' })
   const view = runtime.renderRoot()

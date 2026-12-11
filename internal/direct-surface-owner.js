@@ -51,8 +51,11 @@ export function adaptRunCodeSchema(tool, promptText) {
   }
 }
 
-function capabilitySdk(nativeSdk, userBindingsEnabled, languageSemantics) {
-  return `${projectProgramSdk(nativeSdk, { languageSemantics })}
+function capabilitySdk(nativeSdk, userBindingsEnabled, languageSemantics, programToolInventoryAvailable) {
+  const programSdk = projectProgramSdk(nativeSdk, { languageSemantics })
+  const authoringSdk = userBindingsEnabled ? `\n${BINDING_AUTHORING_SDK}` : ''
+  if (!programToolInventoryAvailable) return programSdk + authoringSdk
+  return `${programSdk}
 
 ## PTC Plus program capabilities
 
@@ -66,7 +69,7 @@ declare const capabilities: {
   inspect(args?: { symbols?: string[]; budget?: number }): Promise<{ symbols: unknown[]; omitted: number; unknown: string[]; budget: number }>
   search(args: { query: string; budgetBytes?: number; limit?: number; cursor?: string }): Promise<{ matches: Array<{ symbol: string; owner: unknown; contract: unknown }>; oversized: Array<{ symbol: string; requiredBytes: number; inspect: { symbols: string[]; budget: number } }>; total: number; remaining: number; cursor: string | null; budgetBytes: number; usedBytes: number; unit: "utf8-json-bytes" }>
 }
-\`\`\`${userBindingsEnabled ? `\n${BINDING_AUTHORING_SDK}` : ''}`
+\`\`\`${authoringSdk}`
 }
 
 function rejection(message) {
@@ -463,6 +466,7 @@ export function createDirectSurfaceOwner({
   setAgentPresentation = async () => {},
   sessionLogView,
   capabilityEnvironment,
+  programToolInventoryAvailable = () => true,
 }) {
   // Composition is anchored to Agent identity because DSH selects presentation
   // once per composed agent. Request signals bind the exact assembly to stream
@@ -534,7 +538,9 @@ export function createDirectSurfaceOwner({
     autoDescribeRunCode,
     userBindings,
     contexts = [],
+    toolStep,
   ) => {
+    if (signal !== undefined && toolStep === undefined && requestPolicy(signal, id)?.toolStep !== undefined) return
     const owner = sessionOwner(id)
     const request = {
       presentation,
@@ -542,6 +548,7 @@ export function createDirectSurfaceOwner({
       autoDescribeRunCode,
       owner,
       contexts,
+      toolStep,
       ...(userBindings === undefined ? {} : { userBindings }),
     }
     owner.latestRequest = request
@@ -626,7 +633,7 @@ export function createDirectSurfaceOwner({
         await setAgentPresentation(agent, presentation)
         if (!isCurrent()) return assembly
         if (id !== undefined) {
-          rememberRequest(id, requestSignal, 'native', new Map(), autoDescribeRunCode, undefined)
+          rememberRequest(id, requestSignal, 'native', new Map(), autoDescribeRunCode, undefined, [], context?.toolStep)
         }
         return assembly
       }
@@ -643,23 +650,30 @@ export function createDirectSurfaceOwner({
       // step does not deliver. Reading it here keeps the declaration, the plan and the
       // program about one set; a host that publishes no admission states no set, and the
       // registry view is then the only evidence left.
-      const delivered = sessionPtc && context?.toolSet !== undefined
-        ? toolSchemasForAgent(agent, context.toolSet) : undefined
-      if (sessionPtc) await capabilityEnvironment?.prepare(agent, assembly.sections, false, undefined, delivered)
+      const bindingAdmission = context?.toolStep === undefined ? undefined : { toolStep: context.toolStep }
+      const admission = bindingAdmission ?? context?.toolSet
+      const delivered = sessionPtc && admission !== undefined
+        ? toolSchemasForAgent(agent, admission) : undefined
+      if (sessionPtc) await capabilityEnvironment?.prepare(agent, assembly.sections, false, undefined, delivered, bindingAdmission)
       const userBindings = sessionPtc ? await userBindingsForAgent(agent) : undefined
       if (!isCurrent()) return assembly
       const runCode = tools?.find(tool => tool?.name === RUN_CODE)
       const promptText = currentPromptText
       const hostDeclaresTools = tools !== undefined
       let directTools = tools === undefined ? undefined
-        : sessionPtc ? capabilityEnvironment?.visibleSchemas(agent, tools) ?? tools : tools
+        : sessionPtc ? capabilityEnvironment?.visibleSchemas(agent, tools, bindingAdmission) ?? tools : tools
       if (sessionPtcProjection) {
         editTransport.ensureInstalled(agent)
         if (hostDeclaresTools) directTools = [adaptRunCodeSchema(runCode, promptText)]
       }
+      const callable = sessionPtc ? delivered ?? toolSchemasForAgent(agent) : []
+      const visibleProgramSchemas = sessionPtc
+        ? capabilityEnvironment?.visibleSchemas(agent, callable, bindingAdmission) ?? callable : []
       const runtimeContexts = sessionPtc
         ? sessionRuntimeContexts(agent, tipConfig, {
           sessionLogView,
+          cordisInspectAvailable: visibleProgramSchemas.some(schema =>
+            typeof schema?.name === 'string' && schema.name.startsWith('cordis_inspect')),
           cordisRecoveryRequired(view) {
             return cordisRecovery.required(agent, view)
           },
@@ -676,10 +690,10 @@ export function createDirectSurfaceOwner({
         && assembly.sections.some(section => section?.name === 'tools:sdk'
           || (sessionPtcProjection && section?.name === completedState.collapseSectionName))
       const sections = projectsSections
-        ? (capabilityEnvironment?.projectSections(agent, assembly.sections, delivered) ?? assembly.sections).map(section => {
+        ? (capabilityEnvironment?.projectSections(agent, assembly.sections, delivered, bindingAdmission) ?? assembly.sections).map(section => {
             if (section?.name === 'tools:sdk') {
-              return { ...section, text: capabilitySdk(capabilityEnvironment?.sdk(agent, section.text, delivered) ?? section.text,
-                userBindings !== undefined, languageSemantics) }
+              return { ...section, text: capabilitySdk(capabilityEnvironment?.sdk(agent, section.text, delivered, bindingAdmission) ?? section.text,
+                userBindings !== undefined, languageSemantics, programToolInventoryAvailable(agent, bindingAdmission)) }
             }
             if (sessionPtcProjection && section?.name === completedState.collapseSectionName) {
               return { ...section, text: CODE_TRANSPORT_INSTRUCTION }
@@ -692,9 +706,8 @@ export function createDirectSurfaceOwner({
         // delivers: the admission is what the declaration and the program state, so a
         // name the registry merely carries is a call no member answers and no schema
         // proves. A step that published no admission keeps the registry view.
-        const callable = delivered ?? toolSchemasForAgent(agent)
         const nativeSchemas = presentation === 'ptc'
-          ? new Map((capabilityEnvironment?.visibleSchemas(agent, callable) ?? callable)
+          ? new Map(visibleProgramSchemas
             .filter(schema => typeof schema?.name === 'string'
               && schema.name !== RUN_CODE && schema.name !== EDIT_RUN_CODE)
             .map(schema => [schema.name, schema]))
@@ -707,6 +720,7 @@ export function createDirectSurfaceOwner({
           autoDescribeRunCode,
           userBindings,
           contexts,
+          context?.toolStep,
         )
       }
 
@@ -722,6 +736,10 @@ export function createDirectSurfaceOwner({
     },
     contextsForRequest(context) {
       return requestPolicy(context.signal, sessionId(context.agent))?.contexts ?? []
+    },
+    stepAdmissionForRequest(agent, signal) {
+      const toolStep = signal === undefined ? undefined : requestPolicy(signal, sessionId(agent))?.toolStep
+      return toolStep?.agent === agent && toolStep !== undefined ? { toolStep } : undefined
     },
     stream(options, next) {
       const optionSessionId = options.sessionId === undefined ? undefined : String(options.sessionId)

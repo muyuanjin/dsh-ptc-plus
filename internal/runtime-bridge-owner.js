@@ -25,7 +25,7 @@ import {
 } from './program-bindings.js'
 import { deepFreeze } from './record-utils.js'
 import { adaptRunCodeSchema } from './direct-surface-owner.js'
-import { hostBindingValue, hostTransportDefinition } from './host-tool-sdk.js'
+import { hostBindingValue, hostExecutionProgramAdmission, hostTransportDefinition } from './host-tool-sdk.js'
 import { REPL_MEMORY_META_KEY, withReplMemorySnapshot } from './repl-memory-projection.js'
 import { withUserBindingDraftCapability } from './user-binding-draft-projection.js'
 import { POST_EDIT_KEY } from './session-journal-schema.js'
@@ -175,6 +175,7 @@ export function createRuntimeBridgeOwner({
   userBindingDraftForAgent,
   bindingSubmissionForAgent,
   capabilityEnvironment,
+  programToolInventoryAvailable = () => true,
   readPromptText = () => undefined,
 }) {
   const scope = new AsyncLocalStorage()
@@ -201,6 +202,7 @@ export function createRuntimeBridgeOwner({
   })
   let currentConfig = sessions.config
   const patchedDefinitions = new Map()
+  const patchedOutputs = new Map()
   /** The host descriptors this attachment replaced on each definition's slots. */
   const slotPatches = new Map()
   const pending = new WeakMap()
@@ -259,8 +261,16 @@ export function createRuntimeBridgeOwner({
     const functions = inheritedTools ?? (
       toolsNamespace === undefined ? Object.create(null) : toolsNamespace.functions
     )
+    const { agent, exec } = executionToken ?? {}
+    const admission = hostExecutionProgramAdmission(ctx.tools, exec)
     const ensureLease = () => {
       if (!active || !lease.active) throw new Error('PTC execution lease expired')
+    }
+    const ensureCapabilityInventory = () => {
+      ensureLease()
+      if (!programToolInventoryAvailable(agent, admission)) {
+        throw new Error('ptc-plus: DSH does not expose the selected PTC registry’s program tool definitions; capability exploration is unavailable')
+      }
     }
     const runCode = async (value) => {
       ensureLease()
@@ -319,8 +329,8 @@ export function createRuntimeBridgeOwner({
       }
     }
 
-    const nativeSchemas = toolSchemasForAgent(executionToken?.agent)
-    const schemas = (capabilityEnvironment?.visibleSchemas(executionToken?.agent, nativeSchemas) ?? nativeSchemas)
+    const nativeSchemas = toolSchemasForAgent(agent, admission ?? exec?.toolSet)
+    const schemas = (capabilityEnvironment?.visibleSchemas(agent, nativeSchemas, admission) ?? nativeSchemas)
       .filter(schema => schema?.name === RUN_CODE
         || (schema?.name !== EDIT_RUN_CODE && typeof functions[schema?.name] === 'function'))
     const emptyObjectTools = new Set(schemas.flatMap(schema => (
@@ -331,12 +341,12 @@ export function createRuntimeBridgeOwner({
     const projected = bindingDescriptors.namespaces.map((binding) => {
       const wrapped = Object.create(null)
       const members = binding.global === 'tools'
-        ? capabilityEnvironment?.projectMembers(executionToken?.agent, binding.members) ?? binding.members
+        ? capabilityEnvironment?.projectMembers(agent, binding.members, admission) ?? binding.members
         : binding.members
       for (const key of members) {
         const original = (...args) => binding.functions[key](...args)
         const invoke = binding.global === 'tools'
-          ? capabilityEnvironment?.adaptFunction(executionToken?.agent, key, original) ?? original
+          ? capabilityEnvironment?.adaptFunction(agent, key, original, admission) ?? original
           : original
         Object.defineProperty(wrapped, key, {
           enumerable: true,
@@ -365,12 +375,12 @@ export function createRuntimeBridgeOwner({
         : []
     )))
     const metadata = Object.freeze([
-      ...(capabilityEnvironment?.toolMetadata(executionToken?.agent, toolCapabilityMetadata(schemas, annotations), schemas) ?? toolCapabilityMetadata(schemas, annotations)),
+      ...(capabilityEnvironment?.toolMetadata(agent, toolCapabilityMetadata(schemas, annotations), schemas, admission) ?? toolCapabilityMetadata(schemas, annotations)),
       // The same set, as the third argument's own evidence: a derived row (`skills.*`,
       // `mcp.*`) states the invocation path it still has, and the operations it can name
       // are the members this program was handed — not the ones the composition froze when
       // the session was last composed, which a step that delivers less does not rewrite.
-      ...(capabilityEnvironment?.metadata(executionToken?.agent, schemas) ?? []),
+      ...(capabilityEnvironment?.metadata(agent, schemas, admission) ?? []),
       ...PROGRAM_CAPABILITY_METADATA.map(entry => entry.namespace === 'code'
         && cellConfig.userBindingsEnabled === true
         ? { ...entry, members: [...entry.members, BINDING_SUBMISSION] }
@@ -380,33 +390,33 @@ export function createRuntimeBridgeOwner({
     projected.push(namespace('capabilities', {
       tree: async value => {
         if (value !== undefined) throw new TypeError('capabilities.tree does not accept arguments')
-        ensureLease()
+        ensureCapabilityInventory()
         return capabilityTree(metadata)
       },
       find: async value => {
-        ensureLease()
+        ensureCapabilityInventory()
         if (typeof value !== 'string') throw new TypeError('capabilities.find expects a query string')
         return capabilityFind(metadata, value)
       },
       inspect: async value => {
-        ensureLease()
+        ensureCapabilityInventory()
         if (value === undefined) {
           const result = capabilityInspect(metadata)
-          capabilityEnvironment?.explored(executionToken?.agent, result)
+          capabilityEnvironment?.explored(agent, result, admission)
           return result
         }
         if (value === null || typeof value !== 'object' || Array.isArray(value)) {
           throw new TypeError('capabilities.inspect expects an object')
         }
         const result = capabilityInspect(metadata, value.symbols, value.budget)
-        capabilityEnvironment?.explored(executionToken?.agent, result)
+        capabilityEnvironment?.explored(agent, result, admission)
         return result
       },
       search: async value => {
-        ensureLease()
+        ensureCapabilityInventory()
         searchCapabilities ??= createCapabilitySearcher(metadata)
         const result = searchCapabilities(value)
-        capabilityEnvironment?.explored(executionToken?.agent, result)
+        capabilityEnvironment?.explored(agent, result, admission)
         return result
       },
     }, 'CapabilityExplorationError', 'operation'))
@@ -496,8 +506,7 @@ function applyEditableSlots(definition, promptText, slotPatches) {
   slotPatches.set(definition, new Map([['parameters', ownParameters], ['description', ownDescription]]))
 }
 
-  const patchRunCodeDefinition = (agent) => {
-    const definition = hostTransportDefinition(ctx.tools, agent, RUN_CODE)
+  const patchRunCodeDefinition = (agent, definition = hostTransportDefinition(ctx.tools, agent, RUN_CODE)) => {
     if (definition === undefined) {
       throw new Error('ptc-plus: run_code definition is unavailable for the owning session')
     }
@@ -511,12 +520,15 @@ function applyEditableSlots(definition, promptText, slotPatches) {
     applyEditableSlots(definition, readPromptText(), slotPatches)
     if (patchedDefinitions.has(definition)) return patchedDefinitions.get(definition)
     const output = definition.output
+    // Environment entries can share the root definition's result projector.
+    const existingOutputPatch = patchedOutputs.get(output)
     const outputFields = output.schema?.properties
-    const usesOutputBlocks = outputFields !== undefined && Object.hasOwn(outputFields, 'outputTruncated')
-      && !Object.hasOwn(outputFields, 'result')
+    const usesOutputBlocks = existingOutputPatch?.usesOutputBlocks
+      ?? (outputFields !== undefined && Object.hasOwn(outputFields, 'outputTruncated')
+        && !Object.hasOwn(outputFields, 'result'))
     const resultSlots = new Map()
     const ownPresentationMeta = Object.getOwnPropertyDescriptor(output, 'presentationMeta')
-    const patchedPresentationMeta = (args, value) => {
+    const patchedPresentationMeta = existingOutputPatch?.patchedPresentationMeta ?? ((args, value) => {
       const projectedCurrent = scope.getStore()
       if (projectedCurrent !== undefined) {
         projectedCurrent.presentationMetaCalls = (projectedCurrent.presentationMetaCalls ?? 0) + 1
@@ -560,8 +572,10 @@ function applyEditableSlots(definition, promptText, slotPatches) {
       }
       meta = withDraftCapability(meta, current)
       return capabilityEnvironment?.complete(current, { meta }).meta ?? meta
-    }
-    const ownProjectContent = Object.getOwnPropertyDescriptor(definition, 'projectContent')
+    })
+    const originPatch = patchedDefinitions.get(definition.origin)
+    const ownProjectContent = originPatch !== undefined && definition.projectContent === originPatch.patchedProjectContent
+      ? originPatch.ownProjectContent : Object.getOwnPropertyDescriptor(definition, 'projectContent')
     const patchedProjectContent = (exec, result) => {
       const prototype = Object.getPrototypeOf(definition)
       const originalProjectContent = ownProjectContent === undefined
@@ -594,8 +608,9 @@ function applyEditableSlots(definition, promptText, slotPatches) {
       if (presentation === undefined) return original
       return [...original ?? result.content, ...presentation.content]
     }
-    const ownExecute = Object.getOwnPropertyDescriptor(definition, 'execute')
-    const originalExecute = definition.execute
+    const copiedExecute = originPatch?.patchedExecute !== undefined && definition.execute === originPatch.patchedExecute
+    const ownExecute = copiedExecute ? originPatch.ownExecute : Object.getOwnPropertyDescriptor(definition, 'execute')
+    const originalExecute = copiedExecute ? originPatch.originalExecute : definition.execute
     const patchedExecute = typeof originalExecute !== 'function'
       ? undefined
       : function (args, exec) {
@@ -614,7 +629,7 @@ function applyEditableSlots(definition, promptText, slotPatches) {
         }
     let presentationPatched = false
     try {
-      if (usesOutputBlocks) {
+      if (existingOutputPatch === undefined && usesOutputBlocks) {
         const originalRender = output.render
         const extendedSchema = { ...output.schema, properties: { ...outputFields, result: {} } }
         const render = function (args, value) {
@@ -633,13 +648,15 @@ function applyEditableSlots(definition, promptText, slotPatches) {
           resultSlots.set(key, { original, replacement })
         }
       }
-      Object.defineProperty(output, 'presentationMeta', {
-        configurable: true,
-        enumerable: true,
-        writable: true,
-        value: patchedPresentationMeta,
-      })
-      presentationPatched = true
+      if (existingOutputPatch === undefined) {
+        Object.defineProperty(output, 'presentationMeta', {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value: patchedPresentationMeta,
+        })
+        presentationPatched = true
+      }
       Object.defineProperty(definition, 'projectContent', {
         configurable: true, enumerable: ownProjectContent?.enumerable ?? true,
         writable: true, value: patchedProjectContent,
@@ -652,17 +669,15 @@ function applyEditableSlots(definition, promptText, slotPatches) {
           value: patchedExecute,
         })
       }
-      const patch = {
-        definition,
-        output,
-        usesOutputBlocks,
-        resultSlots,
-        ownPresentationMeta,
-        patchedPresentationMeta,
+      const patch = { definition, usesOutputBlocks,
         ownProjectContent,
         patchedProjectContent,
         ownExecute,
+        originalExecute,
         patchedExecute,
+      }
+      if (existingOutputPatch === undefined) {
+        patchedOutputs.set(output, { usesOutputBlocks, resultSlots, ownPresentationMeta, patchedPresentationMeta })
       }
       patchedDefinitions.set(definition, patch)
       return patch
@@ -900,8 +915,8 @@ function applyEditableSlots(definition, promptText, slotPatches) {
       return withSubmission(exec, async () => {
         const id = sessionId(exec.agent)
         if (id === undefined) return next()
-        await capabilityEnvironment?.prepare(exec.agent)
-        const { usesOutputBlocks } = patchRunCodeDefinition(exec.agent)
+        await capabilityEnvironment?.prepare(exec.agent, undefined, false, undefined, undefined, hostExecutionProgramAdmission(ctx.tools, exec))
+        const { usesOutputBlocks } = patchRunCodeDefinition(exec.agent, exec.definition)
         const inherited = scope.getStore()
         const persistedCallSeq = inherited?.persistedCallSeq
         const current = {
@@ -1023,14 +1038,16 @@ function applyEditableSlots(definition, promptText, slotPatches) {
         else childRuntimes.delete(child)
       }
       releaseSeam()
-      for (const patched of patchedDefinitions.values()) {
+      for (const [output, patched] of patchedOutputs) {
         for (const [key, { original, replacement }] of patched.resultSlots) {
-          if (patched.output[key] === replacement) restoreSlot(patched.output, key, original)
+          if (output[key] === replacement) restoreSlot(output, key, original)
         }
-        if (patched.output.presentationMeta === patched.patchedPresentationMeta) {
-          if (patched.ownPresentationMeta === undefined) delete patched.output.presentationMeta
-          else Object.defineProperty(patched.output, 'presentationMeta', patched.ownPresentationMeta)
+        if (output.presentationMeta === patched.patchedPresentationMeta) {
+          restoreSlot(output, 'presentationMeta', patched.ownPresentationMeta)
         }
+      }
+      patchedOutputs.clear()
+      for (const patched of patchedDefinitions.values()) {
         if (patched.definition.projectContent === patched.patchedProjectContent) {
           if (patched.ownProjectContent === undefined) delete patched.definition.projectContent
           else Object.defineProperty(patched.definition, 'projectContent', patched.ownProjectContent)

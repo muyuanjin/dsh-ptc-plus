@@ -43,6 +43,29 @@ Adapters preserve unknown evidence and public subscription disposal; they do not
 cache session capabilities globally. Test-only persistence fixtures and explicit
 offline journal migration retain their own lifecycles and validation contracts.
 
+With scoped tool registries, the selected root owns model-direct entry lookup and
+DSH's `ToolStep` owns admission. The shipped PTC root exposes its direct `run_code`
+entry and renders its program SDK. PTC Plus preserves session execution and the
+agent-scoped editor through that composition. Features that consume structured
+program definitions require the preset to mount `ptc-root-adapter`. This row
+constructs DSH's public `PtcToolRegistry` with the deployment's configuration.
+`internal/host-tool-sdk.js` resolves the binding view from the accepted entry
+and any public `origin` links an environment registry supplies. An accepted
+batch can still hold the entry after the scope selects another root.
+Step-scoped reads use the definitions DSH pins for the SDK and execution.
+Derived edits pass the exact accepted definition through the Host pipeline.
+Without inventory evidence the capability owner suspends inventory-dependent
+plans. The Host SDK and independently selected result previews remain available.
+The next accepted step records that suspension and withdraws earlier capability
+instructions. The record preserves the session's selected settings on restart.
+When structured inventory returns, the accepted capability plan supersedes the
+suspension.
+
+The session-log integration reads surface folding and plugin-record writes from
+the Host package that publishes them. Hosts with a separate Session Store
+supply that package as a peer. The session format and record identities continue
+to be owned by the Host and the respective PTC Plus record producers.
+
 ## UI communication
 
 Plugin UI calls use DSH's public Typert Remote and Gateway over the existing

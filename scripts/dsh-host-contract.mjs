@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import * as hostLlm from '@deepseek-ai/dsh-llm'
+import { dispatchToolCall, usesToolRegistryRoots } from '../internal/host-tool-sdk.js'
 
 // Public RequestHeaderReason vocabulary; values describe events, never releases.
 export const HOST_HEADER_REASONS = Object.freeze(['initial', 'resume', 'change', 'series'])
@@ -67,22 +68,40 @@ export function hostSessionPersistencePlugin(module) {
   throw new TypeError('The DSH session persistence module provides no public plugin entry')
 }
 
+/** Construct sessions using the installed Host's public storage API. */
+export async function hostSessionFixture(load) {
+  const session = await load('@deepseek-ai/dsh-session')
+  if (typeof session.SessionStore === 'function') {
+    return {
+      SessionStore: session.SessionStore,
+      detached: id => session.Session.create(id),
+      prepare: (store, id, options) => store.prepare(id, options),
+    }
+  }
+  const { Session, SessionStore } = await load('@deepseek-ai/dsh-session-store')
+  const { ArraySessionData } = await load('@deepseek-ai/dsh-session-data')
+  const data = (id, { meta, seed, inheritedEventCount } = {}) => new ArraySessionData(
+    session.checkSessionLog(id, session.buildSessionHeader(id, meta), seed, inheritedEventCount, 'snapshot'),
+  )
+  return {
+    SessionStore,
+    detached: id => Session.fromData(data(id), { mode: 'create' }),
+    prepare: (store, id, options) => store.prepare(data(id, options), { mode: options?.mode ?? 'create' }),
+  }
+}
+
 /** The shipped agent preset that composes PTC mode, for deployments that select one. */
 export const PTC_PRESET_ID = 'ptc'
 
 /**
  * How this host selects the PTC tool presentation.
  *
- * The presentation is a host decision with two published shapes. A registry
- * host carries a `mode` field on its tool registry row. A host that moved
- * presentation into a tool executor retires that field (its schema rejects every
- * value) and selects the executor by composition row instead. The installed
- * schema is the only authority on which shape applies, so probe it; never infer
- * the shape from a release identifier.
+ * The installed Host selects a root registry, an executor, or a registry mode.
  * @param {object} runtime - the installed tool registry class.
- * @returns {{kind: 'registry', mode: string}|{kind: 'executor'}} the selection.
+ * @returns {{kind: 'registry', mode: string}|{kind: 'executor'|'root-registry'}} the selection.
  */
 export function ptcPresentation(runtime = ToolRuntime) {
+  if (usesToolRegistryRoots(runtime?.prototype)) return { kind: 'root-registry' }
   if (typeof runtime?.Config !== 'function') return { kind: 'executor' }
   for (const mode of ['ptc', 'code']) {
     try {
@@ -101,23 +120,21 @@ export function ptcPresentation(runtime = ToolRuntime) {
  * @returns {object[]} rows to append to a profile patch.
  */
 export function ptcPresentationRows(presentation) {
-  return presentation.kind === 'registry'
-    ? [{ id: 'tools', config: { mode: presentation.mode } }]
-    : [
-        { id: 'tool-executor-native', disabled: true },
-        { id: 'tool-executor-ptc', disabled: false },
-      ]
+  if (presentation.kind === 'registry') return [{ id: 'tools', config: { mode: presentation.mode } }]
+  const prefix = presentation.kind === 'root-registry' ? 'tool-registry' : 'tool-executor'
+  return [{ id: `${prefix}-native`, disabled: true }, { id: `${prefix}-ptc`, disabled: false }]
 }
 
 /** Dispatch one acceptance call through the installed Host's public execution contract. */
-export async function executeHostTool(registry, { name, callId, arguments: args, agent, signal }) {
-  if (typeof registry.selectExecutor !== 'function') {
-    return registry.execute({ name, callId, arguments: args, agent, signal })
-  }
-  const batch = await registry.execute({
-    calls: [{ id: callId, name, arguments: JSON.stringify(args) }], agent, signal,
-  })
-  return batch.results.find(entry => entry.callId === callId).result
+export function executeHostTool(registry, execution) {
+  return dispatchToolCall(registry, execution)
+}
+
+/** New Hosts freeze model-direct entries before assembling the prompt. */
+export async function hostToolStep(load, registry, agent) {
+  if (!usesToolRegistryRoots(registry)) return undefined
+  const { ToolStep } = await load('@deepseek-ai/dsh-tools/pipeline')
+  return ToolStep.capture(registry, agent)
 }
 
 /**

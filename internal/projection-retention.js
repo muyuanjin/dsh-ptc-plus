@@ -160,28 +160,37 @@ export function byteLength(value) {
 /**
  * Identity of one settlement for the retention summary.
  *
- * A dropped settlement keeps three facts: its result position, its call position
- * and the digest of the argument text the log still holds. Those three are exactly
- * what a fold of the session log can reproduce, so the chain over them can be
- * recomputed from the log; the normalized digest is recorded for diagnostics but
- * stays out of the chain, because a settlement that was compacted earlier recorded
- * only its payload digest rather than the normalized object itself.
+ * A dropped settlement keeps its result and call sequences, the digest of the
+ * original arguments, the content-independent result identity, and the timeline
+ * positions of any publication and its success.
+ * A fold of the session log can reproduce these facts even after payload pruning.
  */
-export function summaryEntry(settlement, resultSeq) {
-  return {
+export function summaryEntry(settlement, resultSeq, successfulRunIndex) {
+  return chainEntry({
     resultSeq,
     callSeq: settlement?.call?.seq,
     argumentsDigest: settlement?.call?.data?.argumentsDigest ?? digestOf(settlement?.call?.data?.arguments ?? null),
-    normalizedDigest: settlement?.normalized?.payloadDigest ?? digestOf(settlement?.normalized ?? null),
-  }
+    resultIdentity: settlement?.identity,
+    publicationIndex: settlement?.publication?.index,
+    publicationObservedIndex: settlement?.publication?.index === undefined ? undefined : settlement.observedIndex,
+    publicationNeedsLog: settlement?.publication?.postEditPending,
+    successfulRunIndex,
+  })
 }
 
 /** The part of an entry the chain commits to: reproducible from the log alone. */
-function chainEntry(entry) {
-  return { callSeq: entry.callSeq, resultSeq: entry.resultSeq, argumentsDigest: entry.argumentsDigest }
+function chainEntry({
+  callSeq, resultSeq, argumentsDigest, resultIdentity, publicationIndex, publicationObservedIndex, publicationNeedsLog, successfulRunIndex,
+}) {
+  return { callSeq, resultSeq, argumentsDigest,
+    ...(resultIdentity === undefined ? {} : { resultIdentity }),
+    ...(publicationIndex === undefined ? {} : { publicationIndex, publicationObservedIndex }),
+    ...(publicationNeedsLog === undefined ? {} : { publicationNeedsLog }),
+    ...(successfulRunIndex === undefined ? {} : { successfulRunIndex }) }
 }
 
 const EMPTY_CHAIN = digestOf(null)
+const byResultSeq = (left, right) => left.resultSeq - right.resultSeq
 
 /**
  * Extend a chained retention summary with the settlements it just dropped.
@@ -196,43 +205,71 @@ const EMPTY_CHAIN = digestOf(null)
  */
 export function extendSummary(previous, entries) {
   if (entries.length === 0) return previous
-  const records = [...(previous?.entries ?? [])]
-  let chain = previous?.chainDigest ?? EMPTY_CHAIN
-  let count = previous?.count ?? 0
-  let fromSeq = previous?.fromSeq
-  let toSeq = previous?.toSeq
-  for (const entry of entries) {
-    const record = chainEntry(entry)
-    records.push(record)
-    chain = digestOf({ chain, entry: record })
-    count += 1
-    fromSeq = fromSeq === undefined ? entry.resultSeq : Math.min(fromSeq, entry.resultSeq)
-    toSeq = toSeq === undefined ? entry.resultSeq : Math.max(toSeq, entry.resultSeq)
+  const added = entries.map(chainEntry).sort(byResultSeq)
+  const records = [...(previous?.entries ?? []), ...added]
+  const extendsTail = added[0].resultSeq > (previous?.toSeq ?? -1)
+  if (!extendsTail) records.sort(byResultSeq)
+  return {
+    fromSeq: records[0].resultSeq,
+    toSeq: records.at(-1).resultSeq,
+    count: records.length,
+    chainDigest: extendsTail ? chainOfEntries(added, previous?.chainDigest) : chainOfEntries(records),
+    entries: records,
   }
-  records.sort((left, right) => left.resultSeq - right.resultSeq)
-  return { fromSeq, toSeq, count, chainDigest: chain, entries: records }
 }
 
 /** Recompute the chain committed by a summary's own records. */
-export function chainOfEntries(records) {
-  let chain = EMPTY_CHAIN
-  for (const record of records) chain = digestOf({ chain, entry: { callSeq: record.callSeq, resultSeq: record.resultSeq, argumentsDigest: record.argumentsDigest } })
+export function chainOfEntries(records, chain = EMPTY_CHAIN) {
+  for (const record of records) chain = digestOf({ chain, entry: chainEntry(record) })
   return chain
 }
 
 /** The record a dropped cluster must match when it is refolded from the log. */
 export function summaryRecordOf(summary, resultSeq) {
   if (!isPlainRecord(summary) || !Array.isArray(summary.entries)) return undefined
-  return summary.entries.find(record => record?.resultSeq === resultSeq)
+  let start = 0
+  let end = summary.entries.length
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2)
+    if (summary.entries[middle]?.resultSeq < resultSeq) start = middle + 1
+    else end = middle
+  }
+  const record = summary.entries[start]
+  return record?.resultSeq === resultSeq ? record : undefined
+}
+
+// Pruning asks for the size of the same payloads repeatedly. A settlement is replaced
+// whenever one of its parts changes, but normalized and publication usually survive that
+// replacement by identity, so each part is measured once instead of re-serialized on
+// every decision.
+const SETTLEMENT_BYTES = new WeakMap()
+const NORMALIZED_BYTES = new WeakMap()
+const PUBLICATION_BYTES = new WeakMap()
+
+function partBytes(cache, part) {
+  if (part === null || typeof part !== 'object') return byteLength(part)
+  const remembered = cache.get(part)
+  if (remembered !== undefined) return remembered
+  const bytes = byteLength(part)
+  cache.set(part, bytes)
+  return bytes
+}
+
+function computeSettlementBytes(settlement) {
+  let bytes = 0
+  const args = settlement?.call?.data?.arguments
+  if (typeof args === 'string') bytes += byteLength(args)
+  if (settlement?.normalized !== undefined) bytes += partBytes(NORMALIZED_BYTES, settlement.normalized)
+  if (settlement?.publication !== undefined) bytes += partBytes(PUBLICATION_BYTES, settlement.publication)
+  return bytes
 }
 
 /** Payload bytes a settlement still retains, used to decide pruning. */
 export function settlementBytes(settlement) {
-  let bytes = 0
-  const args = settlement?.call?.data?.arguments
-  if (typeof args === 'string') bytes += byteLength(args)
-  const normalized = settlement?.normalized
-  if (normalized !== undefined) bytes += byteLength(normalized)
-  if (settlement?.publication !== undefined) bytes += byteLength(settlement.publication)
+  if (settlement === null || typeof settlement !== 'object') return computeSettlementBytes(settlement)
+  const remembered = SETTLEMENT_BYTES.get(settlement)
+  if (remembered !== undefined) return remembered
+  const bytes = computeSettlementBytes(settlement)
+  SETTLEMENT_BYTES.set(settlement, bytes)
   return bytes
 }

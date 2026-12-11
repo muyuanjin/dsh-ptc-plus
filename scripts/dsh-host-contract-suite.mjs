@@ -27,8 +27,8 @@ const HOST_PACKAGES = [
   '@deepseek-ai/dsh-session-persistence-jsonl',
   '@deepseek-ai/dsh-typert-registry',
   '@deepseek-ai/dsh-util-values',
-
 ]
+const OPTIONAL_FIXTURE_PACKAGES = ['@deepseek-ai/dsh-session-data']
 const PROFILE_HOST_PACKAGES = [
   '@deepseek-ai/dsh-fs-local',
   '@deepseek-ai/dsh-working-directory',
@@ -86,11 +86,12 @@ async function exposeHostPackages(consumer, host) {
   const optional = new Set(Object.entries(manifest.peerDependenciesMeta ?? {})
     .filter(([, meta]) => meta?.optional === true)
     .map(([name]) => name))
-  const names = [...new Set([...Object.keys(manifest.peerDependencies ?? {}), ...HOST_PACKAGES, ...PROFILE_HOST_PACKAGES])]
+  const names = [...new Set([...Object.keys(manifest.peerDependencies ?? {}), ...HOST_PACKAGES,
+    ...OPTIONAL_FIXTURE_PACKAGES, ...PROFILE_HOST_PACKAGES])]
   for (const name of names) {
     let targetManifest
     try { targetManifest = resolveHostPackage(requires, name) } catch (error) {
-      if ((!lifecycleOnly && PROFILE_HOST_PACKAGES.includes(name) || optional.has(name))
+      if ((!lifecycleOnly && PROFILE_HOST_PACKAGES.includes(name) || optional.has(name) || OPTIONAL_FIXTURE_PACKAGES.includes(name))
         && error.message === `official DSH graph does not provide ${name}`) continue
       throw error
     }
@@ -140,8 +141,14 @@ async function verifyConsumer(consumer, label, host) {
     [hostRequire, dshRequire, baseRequire],
     '@deepseek-ai/dsh-agent-preset',
   ))
-  for (const script of lifecycleOnly ? ['dsh-packed-lifecycle-smoke.mjs'] : executionOnly ? ['dsh-execution-seam-smoke.mjs'] : scripts) {
-    const result = spawnSync(process.execPath, [join(ROOT, 'scripts', script), 'dsh-ptc-plus'], {
+  const selectedScripts = (lifecycleOnly ? ['dsh-packed-lifecycle-smoke.mjs'] : executionOnly
+    ? ['dsh-execution-seam-smoke.mjs'] : scripts).map(script => [script])
+  const { ToolRuntime } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-tools')).href)
+  if (!lifecycleOnly && typeof ToolRuntime?.prototype.setRoot === 'function') {
+    selectedScripts.push(['dsh-execution-seam-smoke.mjs', '--registry-adapter'])
+  }
+  for (const [script, ...args] of selectedScripts) {
+    const result = spawnSync(process.execPath, [join(ROOT, 'scripts', script), 'dsh-ptc-plus', ...args], {
       cwd: consumer,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],

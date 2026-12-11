@@ -222,6 +222,10 @@ test('host-only log facts survive public checkpoint restore and session forks', 
   const restoredView = projectSessionLog({ session: parent }, undefined, restored.checkpoint.ptcPlusSessionLog.val)
   assert.deepEqual(restoredView, owner.project({ session: parent }))
   assert.equal(restoredView.visibleRuntimeFacts.snapshot.sections[0].text, 'second')
+  const olderCheckpoint = { ptcPlusSessionLog: { ...checkpoint.ptcPlusSessionLog, ver: 16 } }
+  assert.equal(ctx.sessionProjections.restoreFloor(olderCheckpoint), 0)
+  const rebuilt = ctx.sessionProjections.restore(olderCheckpoint, observation.events, 0, parent.header, 0)
+  assert.deepEqual(rebuilt.checkpoint, restored.checkpoint)
   const child = ctx.sessions.fork(parent, undefined, 'log-projection-child')
   assert.deepEqual(owner.project({ session: child }), owner.project({ session: parent }))
   append(child, runtimeStateMessage(state('child only')))
@@ -280,9 +284,7 @@ test('projection checkpoints reject malformed tables and inconsistent derived fa
 
 test('admission proves digest-bound continuity: it rejects a tampered fact digest and a tampered frontier', () => {
   const projection = createSessionLogProjection()
-  // 14: a binding-adoption statement this build cannot resolve is part of the fold, so
-  // its fact carries the form its own replay needs.
-  assert.equal(projection.stateVersion, 16)
+  assert.equal(projection.stateVersion, 18)
   let checkpoint = projection.init()
   checkpoint = projection.apply(checkpoint, { seq: 0, type: 'user/message',
     data: runtimeStateMessage(state('retained')), surfaceOp: 'append' })

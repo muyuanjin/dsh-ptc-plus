@@ -4,7 +4,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { hostSessionPersistencePlugin } from './dsh-host-contract.mjs'
+import { hostSessionFixture, hostSessionPersistencePlugin } from './dsh-host-contract.mjs'
 
 async function main() {
   const consumer = process.cwd()
@@ -12,9 +12,9 @@ async function main() {
   const load = name => import(pathToFileURL(require.resolve(name)).href)
   const pluginRoot = dirname(require.resolve('dsh-ptc-plus/package.json'))
   const pluginModule = name => import(pathToFileURL(join(pluginRoot, 'internal', name)).href)
-  const [{ Context }, { Session, SessionStore }, jsonl, { createUserMessage }, direct, config, events] = await Promise.all([
+  const [{ Context }, { detached, SessionStore }, jsonl, { createUserMessage }, direct, config, events] = await Promise.all([
     load('@deepseek-ai/cordis'),
-    load('@deepseek-ai/dsh-session'),
+    hostSessionFixture(load),
     load('@deepseek-ai/dsh-session-persistence-jsonl'),
     load('@deepseek-ai/dsh-llm'),
     pluginModule('direct-surface-owner.js'),
@@ -31,7 +31,7 @@ async function main() {
     fibers.push(ctx.plugin(hostSessionPersistencePlugin(jsonl), { root, compression: 'zstd' }))
     await fibers.at(-1).await()
     const persistence = ctx.get('sessionPersistence')
-    const session = Session.create('argument-diagnostic-roundtrip')
+    const session = detached('argument-diagnostic-roundtrip')
     owner = direct.createDirectSurfaceOwner({ runtimeConfig: config.CONFIG_DEFAULTS, sessionId: agent => agent.id })
     for (const nested of [false, true]) {
       const result = owner.argumentDiagnostic({
@@ -46,6 +46,10 @@ async function main() {
     session.append('user/message', createUserMessage({
       source: { kind: 'user' }, content: [{ type: 'text', text: 'Continue after diagnostic' }],
     }), { surfaceOp: 'append' })
+    const messages = session.deriveMessages()
+    const recordType = 'plugin:dsh-ptc-plus/host-contract'
+    const recordSeq = events.appendSessionPluginRecord(session, recordType, { accepted: true })
+    assert.deepEqual(session.deriveMessages(), messages, 'a plugin record must stay off the model surface')
     const expected = typeof session.snapshotEvents === 'function' ? session.snapshotEvents() : events.sessionEvents(session)
     const write = await persistence.create(session.header)
     try {
@@ -62,8 +66,10 @@ async function main() {
       await read.close()
     }
     assert.deepEqual(stored.events, expected)
+    assert.equal(stored.events[recordSeq]?.type, recordType)
+    assert.deepEqual(stored.events[recordSeq]?.data, { accepted: true })
     assert.ok((await readdir(root, { recursive: true })).some(file => file.endsWith('.jsonl.zstd')))
-    console.log('compressed diagnostic inbox persistence preserved all events and message identities')
+    console.log('compressed Session persistence preserved diagnostic message identities and a model-hidden plugin record')
   } finally {
     owner?.dispose()
     for (const fiber of fibers.reverse()) await fiber.dispose()

@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { executeHostTool, ptcPresentation } from './dsh-host-contract.mjs'
+import { executeHostTool, hostSessionFixture, hostToolStep, ptcPresentation } from './dsh-host-contract.mjs'
 
 /**
  * Read the program runtime from the executor's public injections or the older
@@ -26,6 +26,7 @@ function executionServiceName(injections, registrySource) {
 async function main() {
   const consumer = process.cwd()
   const pluginSpecifier = process.argv[2] ?? 'dsh-ptc-plus'
+  const registryAdapter = process.argv.includes('--registry-adapter')
   const require = createRequire(join(consumer, 'noop.cjs'))
   const load = name => import(pathToFileURL(require.resolve(name)).href)
   const { Context } = await load('@deepseek-ai/cordis')
@@ -33,20 +34,21 @@ async function main() {
   const { loadOverlayPatches, composeEntries, mountRootInclude } = await load('@deepseek-ai/dsh-app-boot')
   const { ToolRuntime, defineTool } = await load('@deepseek-ai/dsh-tools')
   const { SystemPrompt } = await load('@deepseek-ai/dsh-system-prompt')
-  const { SessionStore } = await load('@deepseek-ai/dsh-session')
+  const { SessionStore, prepare } = await hostSessionFixture(load)
   const { SessionQueryEngine } = await load('@deepseek-ai/dsh-session-query')
   const { SessionProjectionRegistry } = await load('@deepseek-ai/dsh-session-projection')
   const { agentEvents } = await load('@deepseek-ai/dsh-agent')
   const { createScope } = await load('@deepseek-ai/dsh-scope')
   const { createAssistantMessage, createToolResultMessage } = await load('@deepseek-ai/dsh-llm')
-  // Presentation is either a registry field or a mounted executor; only the
-  // installed schema says which, and the consumers of a program runtime are the
-  // registry on one shape and the tool executor on the other.
   const presentation = ptcPresentation(ToolRuntime)
-  const executor = presentation.kind === 'executor' ? await load('@deepseek-ai/dsh-tool-executor-ptc') : undefined
-  const seamService = executor === undefined
+  const scopedRoot = presentation.kind === 'root-registry'
+  if (registryAdapter) assert.ok(scopedRoot)
+  const presentationPackage = presentation.kind === 'registry' ? undefined
+    : presentation.kind === 'executor' ? '@deepseek-ai/dsh-tool-executor-ptc' : '@deepseek-ai/dsh-tool-registry-ptc'
+  const presentationPlugin = presentationPackage === undefined ? undefined : await load(presentationPackage)
+  const seamService = presentationPlugin === undefined
     ? executionServiceName([], readFileSync(require.resolve('@deepseek-ai/dsh-tools'), 'utf8'))
-    : executionServiceName(executor.inject ?? [], '')
+    : executionServiceName(presentationPlugin.inject ?? [], '')
   if (!['ptcRuntime', 'codeRuntime'].includes(seamService)) throw new Error(`dsh-execution-seam-smoke: unsupported public provider service ${seamService}`)
   const manifestPath = require.resolve('dsh-ptc-plus/package.json')
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
@@ -85,7 +87,7 @@ async function main() {
   const originalRow = { id: originalEntryId, name: upstreamUrl, config: { cwd: consumer } }
   const rows = composeEntries([[{ insert: [originalRow] }], bundle])
   if (presentation.kind === 'executor') {
-    rows.push({ id: 'tool-executor-ptc', name: pathToFileURL(require.resolve('@deepseek-ai/dsh-tool-executor-ptc')).href })
+    rows.push({ id: 'tool-executor-ptc', name: pathToFileURL(require.resolve(presentationPackage)).href })
   }
   const adapterRow = rows.find(row => row.id === 'ptc-plus-execution')
   const mainRow = rows.find(row => row.id === 'ptc-plus')
@@ -95,6 +97,13 @@ async function main() {
   adapterRow.name = pathToFileURL(require.resolve(adapterRow.name)).href
   mainRow.name = pathToFileURL(require.resolve(pluginSpecifier)).href
   mainRow.config = { userBindingsEnabled: true, cordisToolsEnabled: false }
+  if (scopedRoot) {
+    const { CONFIG_DEFAULTS } = await import(pathToFileURL(join(dirname(manifestPath), 'internal/config-spec.js')).href)
+    const policy = JSON.parse(CONFIG_DEFAULTS.capabilityPolicy)
+    policy.items['tools.execution_smoke_hidden'] = { availability: 'closed' }
+    mainRow.config.capabilityManagementEnabled = true
+    mainRow.config.capabilityPolicy = JSON.stringify(policy)
+  }
   const root = new Context()
   const profile = await mkdtemp(join(tmpdir(), 'ptc-execution-profile-'))
   // The global binding store is part of the session environment, so the proof has to
@@ -104,6 +113,8 @@ async function main() {
   // the plugin rather than about the machine that ran it.
   process.env.DSH_HOME = join(profile, 'dsh-home')
   let agentScope
+  let presetScope
+  const preset = {}
   try {
     root.effect(() => root.provide('agents', { list: () => [] }))
     new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
@@ -156,6 +167,14 @@ async function main() {
     assert.deepEqual(state.resolutions, [])
     assert.equal(provider.language, 'typescript')
     assert.equal(provider.isolation, 'worker-thread')
+    if (scopedRoot) {
+      const requireHost = createRequire(require.resolve('@deepseek-ai/dsh/package.json'))
+      const nativeRoot = await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-tool-registry-native')).href)
+      await root.plugin(nativeRoot).await()
+      presetScope = createScope(root, preset)
+      const ptcRoot = registryAdapter ? await load(`${pluginSpecifier}/ptc-root-adapter`) : presentationPlugin
+      await presetScope.ctx.plugin(ptcRoot).await()
+    }
     let nativeCalls = 0
     const native = defineTool({
       name: 'execution_smoke_echo', description: 'Return the supplied number.',
@@ -163,12 +182,23 @@ async function main() {
       output: { schema: { type: 'number' }, render: (_args, value) => [{ type: 'text', text: String(value) }] },
       execute({ value }) { nativeCalls += 1; return value },
     })
-    root.effect(() => root.get('tools').register(native))
+    const unregisterNative = root.effect(() => root.get('tools').register(native))
+    let emptyCalls = 0
+    root.effect(() => root.get('tools').register(defineTool({
+      name: 'execution_smoke_empty', description: 'Return a number without inputs.',
+      parameters: {},
+      output: native.output,
+      execute() { emptyCalls += 1; return 42 },
+    })))
+    if (scopedRoot) root.effect(() => root.get('tools').register({ ...native, name: 'execution_smoke_hidden' }))
     assert.throws(() => root.get('tools').register({ ...native, name: 'run_code' }), /reserved/)
-    const session = root.get('sessions').create('public-provider-execution', { meta: { cwd: consumer } })
+    const sessions = root.get('sessions')
+    const session = prepare(sessions, 'public-provider-execution', { meta: { cwd: consumer } })
+    root.effect(() => sessions.enter(session))
+    sessions.announce(session)
     const agent = { id: 'public-provider-agent', session }
     root.effect(() => {
-      agentScope = createScope(root, agent)
+      agentScope = createScope(root, agent, scopedRoot ? { parent: preset } : undefined)
       agent.ctx = agentScope.ctx
       return () => agentScope.dispose()
     })
@@ -178,7 +208,12 @@ async function main() {
     const enterStep = step => agentEvents(root, agent).waterfall('agent/pre-step', {
       agent, messages: [], turn: 1, step, signal,
     }, async () => ({ kind: 'enter', messages: [] }))
-    const initialAssembly = await root.get('systemPrompt').assemble({ agent, scope: agent, signal })
+    const assemble = async () => {
+      const toolStep = await hostToolStep(load, root.get('tools'), agent)
+      const assembly = await root.get('systemPrompt').assemble({ agent, scope: agent, signal, toolStep })
+      return { assembly, toolStep }
+    }
+    const { assembly: initialAssembly } = await assemble()
     await enterStep(1)
     const stablePrompt = assembly => JSON.stringify({ sections: assembly.sections, tools: assembly.tools })
     const systemText = initialAssembly.sections.map(section => section.text).join('\n\n')
@@ -186,6 +221,11 @@ async function main() {
     assert.doesNotMatch(systemText, /erasable syntax only|no `enum` or namespaces/)
     assert.deepEqual(initialAssembly.tools.map(tool => tool.name), ['run_code'])
     const editorSdk = initialAssembly.sections.find(section => section.name === 'tools:sdk')?.text
+    if (scopedRoot) {
+      assert.equal(editorSdk.includes('declare const capabilities:'), registryAdapter)
+      assert.equal(editorSdk.includes('execution_smoke_hidden'), !registryAdapter)
+      assert.equal(systemText.includes('Pass an explicit argument object to native tools'), !registryAdapter)
+    }
     assert.match(editorSdk, /edit_run_code: \{/)
     for (const [field, type] of [['old_string', 'string'], ['new_string', 'string'],
       ['pattern', 'string'], ['flags', 'string'], ['replacement', 'string'],
@@ -202,7 +242,7 @@ async function main() {
     const invoke = async (name, callId, args) => {
       step += 1
       session.append('step/start', { turn: 1, step })
-      const assembly = await root.get('systemPrompt').assemble({ agent, scope: agent, signal })
+      const { assembly, toolStep } = await assemble()
       await enterStep(step)
       assert.deepEqual(assembly.tools.map(tool => tool.name), ['run_code'])
       assert.match(assembly.sections.find(section => section.name === 'tools:sdk')?.text, /edit_run_code: \{/)
@@ -221,7 +261,7 @@ async function main() {
         ],
       }, { surfaceOp: 'append' })
       const call = session.append('tool/call', { turn: 1, step, callId, name, arguments: argumentsValue })
-      const result = await executeHostTool(root.get('tools'), { name, callId, arguments: args, agent, signal })
+      const result = await executeHostTool(root.get('tools'), { name, callId, arguments: args, agent, signal, toolStep })
       session.append('tool/result', {
         turn: 1, step,
         message: createToolResultMessage({ callId, content: result.content, isError: result.isError }),
@@ -301,7 +341,21 @@ async function main() {
       assert.match(JSON.stringify(result), message)
     }
     assert.equal(nativeCalls, 1, 'invalid native arguments must not dispatch')
-    const finalAssembly = await root.get('systemPrompt').assemble({ agent, scope: agent, signal })
+    for (const [id, argument, accepted] of [
+      ['empty-object', '{}', true],
+      ['omitted-argument', '', !scopedRoot || registryAdapter],
+      ['explicit-undefined', 'undefined', false],
+    ]) {
+      const result = await invoke('run_code', id, {
+        code: `return tools.execution_smoke_empty(${argument})`,
+        description: 'Check the native argument boundary',
+      })
+      assert.equal(result.isError, !accepted, JSON.stringify(result))
+      if (accepted) assert.deepEqual(result.value, { logs: [], result: 42 })
+      else assert.match(JSON.stringify(result), /lossless JSON/u)
+    }
+    assert.equal(emptyCalls, scopedRoot && !registryAdapter ? 1 : 2)
+    const { assembly: finalAssembly } = await assemble()
     assert.equal(stablePrompt(finalAssembly), stablePrompt(initialAssembly))
     const rejected = await invoke('run_code', 'schema-rejection', { code: 1, description: 'Invalid code type' })
     assert.equal(rejected.isError, true)
@@ -309,6 +363,116 @@ async function main() {
     assert.equal(state.runs.length, 1, 'session execution must not delegate to the frozen original')
     assert.deepEqual(finalAssembly.tools.find(tool => tool.name === 'run_code').parameters, runParameters)
     assert.equal(root.get('tools').get(native.name), native)
+    if (scopedRoot) assert.equal(root.get('tools').get(native.name, agent), undefined)
+    if (registryAdapter) {
+      const managed = await invoke('run_code', 'managed-tool-inventory', {
+        code: `const found = await capabilities.inspect({ symbols: ['tools.execution_smoke_echo', 'tools.execution_smoke_hidden'] });
+          return [typeof tools.execution_smoke_hidden, found.symbols.map(item => item.name), found.symbols[0]?.returns]`,
+        description: 'Inspect the admitted tool and check the configured closure',
+      })
+      assert.equal(managed.isError, false, JSON.stringify(managed))
+      assert.deepEqual(managed.value, { logs: [], result: ['undefined', ['execution_smoke_echo'], { type: 'number' }] })
+
+      const { assembly: pinnedAssembly, toolStep: capturedStep } = await assemble()
+      unregisterNative()
+      const streamedToolName = async assembly => {
+        const block = { type: 'tool-call', id: 'captured-binding-call', name: native.name, arguments: '{"value":42}' }
+        const stream = root.waterfall(root, 'llm/stream', { sessionId: session.id, signal, tools: assembly.tools }, async function* () {
+          yield { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: block.arguments }
+          yield { type: 'block-end', index: 0, block }
+          yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        })
+        for await (const chunk of stream) if (chunk.type === 'block-end') return chunk.block.name
+      }
+      await enterStep(step)
+      assert.equal(await streamedToolName(pinnedAssembly), 'run_code')
+      const capturedAssembly = await root.get('systemPrompt').assemble({ agent, scope: agent, signal, toolStep: capturedStep })
+      const capturedSdk = capturedAssembly.sections.find(section => section.name === 'tools:sdk').text
+      assert.match(capturedSdk, /Return the supplied number/u)
+      const { assembly: nextAssembly } = await assemble()
+      await enterStep(step)
+      assert.equal(await streamedToolName(nextAssembly), native.name)
+      root.effect(() => root.get('tools').register(native))
+
+      let includedRoots
+      const offered = new WeakMap()
+      const offer = definition => {
+        if (definition === undefined) return undefined
+        if (!offered.has(definition)) {
+          offered.set(definition, Object.defineProperty(
+            Object.create(Object.getPrototypeOf(definition), Object.getOwnPropertyDescriptors(definition)),
+            'origin', { value: definition },
+          ))
+        }
+        return offered.get(definition)
+      }
+      presetScope.ctx.effect(() => presetScope.ctx.get('tools').setEnvironments({
+        include(roots) {
+          includedRoots = roots
+          return () => { includedRoots = undefined }
+        },
+        get: (name, scope) => offer(includedRoots.get(name, scope)),
+        getAll: scope => includedRoots.getAll(scope).map(offer),
+      }))
+      const offeredRun = root.get('tools').get('run_code', agent)
+      assert.ok(offeredRun.origin)
+      assert.equal(offeredRun.environment, 'bound')
+      const target = await invoke('run_code', 'shadow-edit-target', {
+        code: 'let shadowValue = 41; return shadowValue',
+        description: 'Initialize the editable value before changing roots',
+      })
+      assert.equal(target.isError, false, JSON.stringify(target))
+      let enclosingExecution
+      let sawDerivedExecution = false
+      root.on('tools/pre-execute', async (exec, next) => {
+        if (exec.callId === 'shadow-root-during-edit') {
+          enclosingExecution = exec
+          assert.equal(exec.definition, root.get('tools').get('run_code', agent))
+        }
+        if (exec.rootCallId === 'shadow-root-during-edit' && exec.name === 'edit_run_code') {
+          const accepted = enclosingExecution.definition
+          await agentScope.ctx.plugin(presentationPlugin).await()
+          assert.notEqual(root.get('tools').get('run_code', agent), accepted)
+          assert.equal(root.get('tools').get('run_code', preset), accepted)
+        }
+        if (exec.parent !== undefined && exec.rootCallId === 'shadow-root-during-edit' && exec.name === 'run_code') {
+          assert.equal(exec.parent.token, enclosingExecution.token)
+          assert.equal(Object.hasOwn(exec.parent, 'environment'), true)
+          assert.equal(exec.parent.environment, enclosingExecution.environment)
+          assert.equal(exec.environment, enclosingExecution.environment)
+          assert.equal(exec.definition, enclosingExecution.definition)
+          sawDerivedExecution = true
+        }
+        return next()
+      })
+      const updated = await invoke('run_code', 'shadow-root-during-edit', {
+        code: `if (tools.execution_smoke_hidden) throw new Error('The closed tool was delivered');
+          return tools.edit_run_code({ edits: [{ old_string: '41', new_string:
+            "42; if (tools.execution_smoke_hidden) throw new Error('The derived cell received a closed tool')" }] })`,
+        description: 'Edit using the admitted root after another root is selected',
+      })
+      assert.equal(updated.isError, false, JSON.stringify(updated))
+      assert.equal(updated.value.result.scheduled, true)
+      assert.equal(sawDerivedExecution, true)
+      assert.ok(updated.meta?.dshPtcPlusPostEdit, JSON.stringify(updated))
+      const nextRoot = await invoke('run_code', 'step-after-root-change', {
+        code: 'return [shadowValue, typeof tools.execution_smoke_hidden]',
+        description: 'Check the next step uses the new root',
+      })
+      assert.equal(nextRoot.isError, false, JSON.stringify(nextRoot))
+      assert.deepEqual(nextRoot.value, { logs: [], result: [42, 'function'] })
+    } else if (scopedRoot) {
+      const fallback = await invoke('run_code', 'stock-root-fallback', {
+        code: 'return typeof tools.execution_smoke_hidden', description: 'Check the stock root retains its Host bindings',
+      })
+      assert.equal(fallback.isError, false, JSON.stringify(fallback))
+      assert.deepEqual(fallback.value, { logs: [], result: 'function' })
+      const inventory = await invoke('run_code', 'stock-root-unavailable-inventory', {
+        code: 'return await capabilities.inspect()', description: 'Check the stock root diagnoses unavailable inventory',
+      })
+      assert.equal(inventory.isError, true)
+      assert.match(inventory.error.message, /does not expose the selected PTC registry’s program tool definitions/u)
+    }
     assert.deepEqual(Object.getOwnPropertyDescriptors(state.original), state.descriptors)
     for (const record of state.originals) assert.deepEqual(Object.getOwnPropertyDescriptors(record.original), record.descriptors)
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -339,8 +503,10 @@ async function main() {
     assert.equal((await root.get(seamService).run(spec)).value, 'upstream')
     assert.deepEqual(Object.getOwnPropertyDescriptors(state.original), state.descriptors)
     console.log('official profile Include bundle/provider execution installed; frozen original preserved; session run_code/edit_run_code continuous state proved; disable/re-enable/uninstall delegated')
+    if (registryAdapter) console.log('PTC Plus registry adapter exposed the admitted tool contract and enforced a capability closure')
   } finally {
     await agentScope?.dispose()
+    await presetScope?.dispose()
     await root.fiber.dispose()
     await rm(profile, { recursive: true, force: true })
     delete globalThis[stateKey]
@@ -350,7 +516,7 @@ async function main() {
 main().catch(error => {
   // A wrapped host failure keeps its cause; report it, or the smoke names a
   // symptom the reader cannot act on.
-  console.error(error.cause === undefined ? error.message
-    : `${error.message}\n${error.cause?.stack ?? String(error.cause)}`)
+  console.error(error.stack ?? error.message)
+  if (error.cause !== undefined) console.error(error.cause?.stack ?? String(error.cause))
   process.exitCode = 1
 })

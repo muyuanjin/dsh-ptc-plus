@@ -39,7 +39,7 @@ Replace `<profile>` with your profile name, restart DSH, and select **PTC mode**
 
 The plugin declares the DSH compatibility range `>=0.2.1-0 <0.2.3` for the Host's version preflight; public capability checks and packed tests verify integration within that range.
 
-The official npm distributions of DSH `0.2.2-rc.5` and `0.2.3-alpha.2` pass the packed plugin contracts and session lifecycle checks. See the [installation guide](docs/installation.md) for the Host's Node.js requirements.
+Local PTC execution has been verified with the packed plugin on the official DSH `0.2.2-rc.5` and `0.2.3-alpha.4` distributions. On DSH with scoped root registries, the default PTC mode supports continuous execution, code editing, and calls to Host program tools. With the stock registry, pass `{}` explicitly to tools that accept empty input. Capability search, capability rules, empty-argument inference, misplaced native-call repair and the Cordis companion require the [PTC Plus registry adapter](docs/installation.md#scoped-ptc-tool-registry) in the relevant preset.
 
 When DSH exits or restarts through its built-in updater, the plugin releases computation resources without scanning historical sessions. Unloading the plugin while DSH continues running still persists session handback notices; recovery after restart uses the session records.
 
@@ -191,6 +191,8 @@ Stopping a background subagent preserves the parent session's REPL state, so cal
 Within the supported range of the plugin's graph IPC, program arguments, results, and recovery records keep `undefined`, BigInt, `NaN`, infinities, sparse arrays, cycles, and shared references, and supported values can be returned directly without writing `JSON.stringify` yourself (it drops object fields containing `undefined`, turns `NaN` and infinities into `null` and `-0` into `0`, and rejects BigInt). Functions, Promises, class instances, Date, Map, and Set are outside that range, and native `tools.*` JSON argument and result contracts do not change; see the [value contract](docs/value-wire.md).
 
 Session state is not permanent memory: after a restart or context compaction, only state verifiable from session records whose provenance remains in the model's context is retained, and everything else is discarded with a diagnostic, continuing in an empty environment when necessary. Missing or damaged session records produce an explicit error instead of being treated as a successfully recovered empty session. Recovery neither redispatches recorded native-tool calls nor reverses historical external effects; see the [runtime reference](docs/runtime-reference.md) for its evidence and limits.
+
+Long sessions can load from their pruned log projection cache and skip folding the full log on each load. After an upgrade, the Host rebuilds older projection caches from the log.
 
 An explicit Host environment reset clears session variables, named checkpoints and edit targets, including after restart or fork. Completed external effects remain, and global binding configuration stays active.
 

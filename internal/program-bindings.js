@@ -2,6 +2,7 @@
 import { record, text } from './record-utils.js'
 import { createHash } from 'node:crypto'
 import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
+import { hostProgramToolDefinitions, projectHostToolSchema } from './host-tool-sdk.js'
 
 /**
  * Derive SDK contracts from the public, scope-qualified tool registry.
@@ -11,16 +12,22 @@ import { snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
  * builds a program's `tools` members from the admitted definitions, so a contract list
  * read from the registered-definitions view can name a member no step delivers.
  */
-export function toolSdkSchemas(tools, scope, toolSet = undefined) {
-  return tools.schemas(scope, toolSet).filter(schema => schema.name !== 'run_code').map(schema => {
-    // The definition is read through the same admission, so a contract describes the
-    // definition this step delivers rather than one the registry would resolve.
-    const definition = tools.get(schema.name, scope, toolSet)
+export function toolSdkSchemas(tools, scope, admission = undefined) {
+  function withOutput(schema, definition) {
     const output = snapshotJsonValue(definition?.output?.schema)
     if (output === undefined) {
       throw new TypeError(`ptc-plus: tool "${schema.name}" output schema must be lossless JSON before SDK projection`)
     }
     return { ...schema, output }
+  }
+  if (typeof tools.schemas !== 'function') {
+    const definitions = hostProgramToolDefinitions(tools, scope, admission) ?? []
+    return definitions.map(definition => withOutput(projectHostToolSchema(definition), definition))
+  }
+  return tools.schemas(scope, admission).filter(schema => schema.name !== 'run_code').map(schema => {
+    // The definition is read through the same admission, so a contract describes the
+    // definition this step delivers rather than one the registry would resolve.
+    return withOutput(schema, tools.get(schema.name, scope, admission))
   })
 }
 

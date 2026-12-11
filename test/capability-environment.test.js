@@ -3780,6 +3780,94 @@ test('all unselected features and preview-only delegate the public incomplete Sk
   }
 })
 
+test('model result preview follows its own setting when the Host does not expose the program inventory', async t => {
+  const content = [{ type: 'text', text: 'A long tool result. '.repeat(2000) }]
+  for (const modelPreviewEnabled of [true, false]) {
+    const session = appendOnlySession(`stock-root-preview-${modelPreviewEnabled}`)
+    session.header.id = session.id
+    const agent = agentFor(session)
+    let spills = 0
+    const make = preview => createCapabilityEnvironment({
+      ctx: { get: name => name === 'spillStore' ? { async saveText() {
+        ++spills
+        return { locator: 'spill://test', retrievalHint: 'Read the full result' }
+      } } : undefined },
+      config: { ...CONFIG_DEFAULTS, capabilityManagementEnabled: true, modelPreviewEnabled: preview, modelPreviewTokens: 512 },
+      programToolInventoryAvailable: () => false,
+      toolSchemasForAgent: () => [],
+    })
+    const beforeRestart = make(modelPreviewEnabled)
+    const afterRestart = make(!modelPreviewEnabled)
+    t.after(() => Promise.all([beforeRestart.dispose(), afterRestart.dispose()]))
+    for (const callId of ['first', 'next']) {
+      const env = callId === 'first' ? beforeRestart : afterRestart
+      assert.equal(await env.prepare(agent, []), undefined)
+      assert.equal(env.stateFor(agent), undefined)
+      const accepted = await env.preStep({ agent, signal: agent.signal }, async () => ({ kind: 'enter', messages: [] }))
+      assert.equal(accepted.messages.length, callId === 'first' ? 1 : 0)
+      for (const message of accepted.messages) session.append('user/message', message, { surfaceOp: 'append' })
+      const message = createToolResultMessage({ callId, content, isError: false })
+      const presentation = await env.postExecute({ name: 'run_code', callId, agent },
+        { content, isError: false, value: 42 }, async () => ({ kind: 'accept' }))
+      assert.equal(presentation.content?.[0].text.includes('Full formatted result stored at:') ?? false, modelPreviewEnabled)
+      session.append('tool/result', { turn: 1, step: 1, message }, { surfaceOp: 'append' })
+    }
+    assert.equal(spills, modelPreviewEnabled ? 2 : 0)
+  }
+})
+
+test('an accepted stock-root step withdraws the old capability plan and resuming inventory republishes it', async t => {
+  const agent = agentFor(appendOnlySession('stock-root-capability-withdrawal'))
+  const replaced = new Set()
+  agent.session.deriveMessages = () => agent.session.events.filter(event => event.type === 'user/message'
+    && !replaced.has(event.data.id)).map(event => event.data)
+  let inventoryAvailable = true
+  const policy = JSON.parse(CONFIG_DEFAULTS.capabilityPolicy)
+  policy.items['tools.probe'] = { disclosure: 'on-demand' }
+  const make = () => createCapabilityEnvironment({ ctx: {},
+    config: { ...CONFIG_DEFAULTS, capabilityManagementEnabled: true, capabilityPolicy: JSON.stringify(policy) },
+    programToolInventoryAvailable: () => inventoryAvailable,
+    toolSchemasForAgent: () => inventoryAvailable ? [schema('probe')] : [],
+  })
+  const env = make()
+  t.after(() => env.dispose())
+  const next = () => Promise.resolve({ kind: 'enter', messages: [] })
+  const step = async owner => {
+    const { messages } = await owner.preStep({ agent, signal: agent.signal }, next)
+    for (const message of messages) agent.session.append('user/message', message, { surfaceOp: 'append' })
+    return messages
+  }
+  const original = await env.prepare(agent, [])
+  const [originalPlan] = await step(env)
+  assert.match(originalPlan.content[0].text, /capabilities\.search/u)
+  inventoryAvailable = false
+  assert.equal(await env.prepare(agent, []), undefined)
+  const refused = { kind: 'reject' }
+  assert.equal(await env.preStep({ agent, signal: agent.signal }, async () => refused), refused)
+  const withdrawal = await step(env)
+  assert.equal(withdrawal.length, 1)
+  assert.match(withdrawal[0].content[0].text, /capability plans, discovery instructions and calling-contract disclosures are suspended/u)
+  assert.equal(readCapabilityContextMessage(withdrawal[0], agent.session.id)?.form, 'capability-inventory-suspended')
+  assert.deepEqual(await step(env), [])
+  replaced.add(withdrawal[0].id)
+  const [restoredWithdrawal] = await step(env)
+  assert.equal(readCapabilityContextMessage(restoredWithdrawal, agent.session.id)?.form, 'capability-inventory-suspended')
+  assert.notEqual(restoredWithdrawal.id, withdrawal[0].id)
+  replaced.add(restoredWithdrawal.id)
+  replaced.add(originalPlan.id)
+  assert.deepEqual(await step(env), [])
+
+  inventoryAvailable = true
+  const restored = make()
+  t.after(() => restored.dispose())
+  assert.deepEqual((await restored.prepare(agent, [])).snapshot, original.snapshot)
+  const resumption = await step(restored)
+  assert.equal(resumption.length, 1)
+  assert.match(resumption[0].content[0].text, /refreshed; replaces the preceding capability plan/u)
+  assert.match(resumption[0].content[0].text, /capabilities\.search/u)
+  assert.deepEqual(await step(restored), [])
+})
+
 for (const userInvocable of [true, false]) test(`closing the model Skill loader retains honest native and effective invocation with user entry ${userInvocable}`, async t => {
   const policy = JSON.parse(CONFIG_DEFAULTS.capabilityPolicy)
   policy.items['tools.skill'] = { availability: 'closed' }

@@ -58,8 +58,9 @@ export async function bindingWorkflowHost(t) {
     fibers.push(fiber)
     await fiber.await()
   }
-  if (presentation.kind === 'executor') {
-    const executor = await import('@deepseek-ai/dsh-tool-executor-ptc')
+  if (presentation.kind !== 'registry') {
+    const executor = await import(presentation.kind === 'root-registry'
+      ? '@deepseek-ai/dsh-tool-registry-ptc' : '@deepseek-ai/dsh-tool-executor-ptc')
     const fiber = ctx.plugin(executor.default ?? executor)
     fibers.push(fiber)
     await fiber.await()

@@ -354,6 +354,13 @@
         "recovery boundaries admit only proved actual derived start identities, retain their parent and later valid carrier, and cold recovery never redispatches contracted effects",
         "derived source visibility follows the shared proved root-result timeline rather than historical call ID lookup",
         "tip delivery positions survive earlier reconstructed success",
+        "retention folds all result identities sharing an aged-out call and commits the folded success positions in result sequence order against separately retained settlement digests",
+        "an exact replacement of a folded result inherits its settlement identity and success position without creating an unknown boundary",
+        "a source digestion notice survives native settlements and checkpoint folds until the next publication or an environment reset",
+        "the selected publication position survives missing source and a later reconstruction of an older result cannot claim the edit target",
+        "successive nested edits refold the selected source from the raw dispatch cut and verify the carrier result before using a folded revision",
+        "a bounded nested settlement with unavailable source preserves its publication position without certifying an unproved successful revision",
+        "checkpoint admission preserves publication success with digested source and validates native settlements by their inline call evidence",
         "raw execution ancestry is qualified against exact derived assistant source at the same immutable observation cut; pure message projection contracts live, cold and fork state",
         "cold REPL inventory uses the journal timeline settlement owner and optional-source-free callId pairing; actual result/image projections preserve exact assistant-source eligibility",
         "v11 exact per-cell executionCwd and v1-v10 historical directory fallback remain distinct from the new request directory",
@@ -386,7 +393,7 @@
         "legacy-v1",
         "protected-v1",
         "stateful-v1",
-        "ptcPlusSessionLog-state-v1..v16"
+        "ptcPlusSessionLog-state-v1..v18"
       ],
       "platforms": [
         "all supported hosts"
@@ -438,6 +445,7 @@
         "internal/message-sources.js",
         "internal/official-repl-priority.js",
         "internal/prompt-text.js",
+        "internal/ptc-root-adapter.js",
         "internal/rejected-cell-editor.js",
         "internal/rpc-contract.js",
         "internal/run-code-description.js",
@@ -454,8 +462,11 @@
       "contract": "CONTEXT.md",
       "observables": [
         "packed plugin manifest passes the selected official Host compatibility preflight before plugin code loads",
-        "Host persistence fixtures preserve the public module plugin lifecycle and historical service exports",
+        "Host persistence fixtures use the public SessionStore and SessionData contracts or the earlier Session constructors; the packed plugin round-trips diagnostic messages and a model-hidden plugin record, and folds stored messages during provider handback with the Host that owns the session surface",
         "tool identity",
+        "the shipped PTC root keeps direct run_code and scoped edit_run_code usable without an inventory. The configured adapter mounts the official root in the same scope and projects its admitted native tool schemas and output contracts, including capability closures in the prompt and the cell (scripts/dsh-execution-seam-smoke.mjs)",
+        "a scoped root selected after batch admission cannot change the admitted program tool contracts or the accepted transport used by derived edits (scripts/dsh-execution-seam-smoke.mjs)",
+        "omitting an empty native argument requires its admitted object schema. The stock scoped root instructs callers to use an explicit object, and explicit undefined cannot dispatch on either root (scripts/dsh-execution-seam-smoke.mjs)",
         "whole discovery contracts within serialized UTF-8 byte budgets with catalog-bound continuation and explicit oversized references",
         "request-local discovery index shares the cell lease and recorded-value replay",
         "selected cell grammar agrees across direct schema, stable SDK introduction and REPL guidance for bullet and required-argument sentence introductions, with native member guidance preserved",
@@ -553,6 +564,7 @@
       ],
       "generations": [
         "official latest and next DSH public surfaces",
+        "combined session package and split Session Store public exports for surface folding and plugin-record writes",
         "preceding and current typert codecs",
         "ptc-capability-command/v1"
       ],
@@ -920,6 +932,7 @@
         "plain action fallback owns button styling and type without caller classes",
         "multi-line tool previews fit public native headers without text clipping or overlap",
         "feature labels remain separate from summaries, expanded bodies and following messages",
+        "enabled enhanced run_code rendering takes precedence over the DSH default keyed view, and disabling the setting or disposing the plugin restores the original view",
         "passive tool quick peeks bound recorded source/result with visible excerpt labels and theme-aware single-layer chrome; native Popover or public React portal escapes clipping without hit-testable or scrollable overlay content; shared passive wheel/scroll observation cancels dwell and visible previews, requires scroll idle and fresh pointer motion before reopening; live default-on hover settings cancel pending and visible previews; pointer-right placement adapts to owned-anchor and viewport width changes, while explicit row expansion retains complete source/result and Copy",
         "capability workbench states typed Tools, Skills and MCP resources in one table in supply order narrowed by a search box plus category and source filters, reports a catalog failure as a defect with retry instead of as rows, and keeps saved manual settings separate from explicitly selected frozen session plans; tab keyboard and bounded responsive layouts remain inside plugin-owned settings (the tab strip moves focus and selection with the arrow keys, Home and End; test/client-runtime.spec.js 'capability tabs move with the arrow keys and Home and End')",
         "sparkle refresh shares the authoring composer guard and prefills /capabilities refresh without execution or replacement of unsent text, independently of global-binding availability; settings refresh uses an exact selected session through public commands; duplicate clicks, cancellation, connection/preset generations, readonly/plugin disable, session switch and disposal cannot publish stale success; binding disable preserves PTC utilities and target-read failures block execution independently of frozen-plan reads",
@@ -980,6 +993,7 @@
         "scripts/client-visual-contract.mjs",
         "scripts/client-visual-settlement.mjs",
         "scripts/client-web-smoke.mjs",
+        "test/binding-web-adapter.js",
         "test/binding-adoption.test.js",
         "test/browser-case-runner.test.js",
         "test/client-host-compat.test.js",

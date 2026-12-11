@@ -1,3 +1,11 @@
+import * as sessionApi from '@deepseek-ai/dsh-session'
+
+const sessionStoreApi = typeof sessionApi.foldSurface === 'function'
+  ? sessionApi : await import('@deepseek-ai/dsh-session-store')
+
+export const foldSessionSurface = sessionStoreApi.foldSurface
+export const appendSessionPluginRecord = sessionStoreApi.appendPluginRecord
+
 /** Read an explicit observation or the historical array-backed session contract. */
 export function sessionEvents(session) {
   if (session === undefined || session === null) return undefined

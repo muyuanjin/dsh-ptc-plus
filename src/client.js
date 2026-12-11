@@ -295,11 +295,12 @@ export function createClientPlugin(require) {
         // Two rows share one eligibility decision; roll both back if either fails.
         const disposers = []
         try {
+          // Keyed slots render the lowest priority. DSH's built-in views use zero.
           disposers.push(ctx.slots.register({
-            name: 'tool.call.toolview', key: 'run_code', locale: LOCALE_NS,
+            name: 'tool.call.toolview', key: 'run_code', priority: -1, locale: LOCALE_NS,
           }, ConfiguredToolRow))
           disposers.push(ctx.slots.register({
-            name: 'tool.call.toolview', key: 'edit_run_code', locale: LOCALE_NS,
+            name: 'tool.call.toolview', key: 'edit_run_code', priority: -1, locale: LOCALE_NS,
           }, ConfiguredToolRow))
         } catch (error) {
           disposers.reverse().forEach(dispose => dispose())

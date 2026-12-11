@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { RUN_CODE } from './runtime-bridge-owner.js'
-import { sessionExecutionAvailable } from './host-tool-sdk.js'
+import { hasProgramToolInventory, hostProgramToolDefinition, sessionExecutionAvailable, usesToolRegistryRoots } from './host-tool-sdk.js'
 
 const CORDIS_PRESET_ID = 'cordis'
 const COMPANION_SKILL_NAMES = Object.freeze(['dsh-doc', 'cordis-plugin-development'])
@@ -113,7 +113,7 @@ function absentCompanionSurfaces(agent) {
   if (typeof agent?.ctx?.get !== 'function') return undefined
   const missing = []
   if (!sessionExecutionAvailable(agent.ctx.tools, agent, RUN_CODE)) missing.push(`the ${RUN_CODE} tool`)
-  if (agent.ctx.tools?.get?.(COMPANION_SKILL_TOOL, agent) === undefined) {
+  if (hostProgramToolDefinition(agent.ctx.tools, agent, COMPANION_SKILL_TOOL) === undefined) {
     missing.push(`the ${COMPANION_SKILL_TOOL} tool`)
   }
   if (agent.ctx.get('agentPresets') === undefined) missing.push('the agentPresets service')
@@ -321,6 +321,7 @@ export function createCordisToolsOwner(
   }
   const mounts = new Map()
   const pending = new Set()
+  const unobservable = new WeakSet()
   // Agent scopes this owner withdrew from, keyed by the failure it reported.
   const withdrawn = new Map()
   const cordisInspectLeases = createCordisInspectLeases(ctx)
@@ -405,6 +406,12 @@ export function createCordisToolsOwner(
     const mounted = mounts.get(agent)
     if (mounted !== undefined) {
       return mounted.withdrawn === true ? Promise.resolve() : mounted.activation
+    }
+    const tools = agent?.ctx?.tools
+    if (usesToolRegistryRoots(tools) && sessionExecutionAvailable(tools, agent, RUN_CODE)
+      && !hasProgramToolInventory(tools, agent) && !unobservable.has(agent)) {
+      unobservable.add(agent)
+      ctx.logger?.warn?.('ptc-plus: Cordis companion requires the PTC Plus registry adapter to verify the Skill tool in this scope')
     }
     const absent = absentCompanionSurfaces(agent)
     if (absent !== undefined && absent.length > 0) {

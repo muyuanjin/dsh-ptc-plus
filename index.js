@@ -13,7 +13,7 @@ import { CapabilityStatisticsStore } from './internal/capability-statistics-stor
 import { createCapabilityEnvironment } from './internal/capability-environment.js'
 import { capabilityCommandReceipt } from './internal/capability-command-receipt.js'
 import { toolSdkSchemas } from './internal/program-bindings.js'
-import { hostTransportDefinition, hostTransportUnreadable } from './internal/host-tool-sdk.js'
+import { hasProgramToolInventory, hostExecutionProgramAdmission, hostProgramToolSchemas, hostTransportDefinition, hostTransportUnreadable } from './internal/host-tool-sdk.js'
 import { createRuntimeMessageOwner, handBackRuntimeSessions } from './internal/runtime-contexts.js'
 import { createSessionLogOwner, projectionRegistrationDisposer } from './internal/session-log-view.js'
 import { PTC_DELIVERY_CONTEXT } from './internal/runtime-messages.js'
@@ -63,7 +63,7 @@ export const Config = Schema.object(Object.fromEntries(
  */
 export const inject = ['tools', 'systemPrompt', 'agents']
 
-function replGuidance({ bindingPolicy, rewritesEnabled, languageSemantics, durableReplay, cordisToolsEnabled }, promptText) {
+function replGuidance({ bindingPolicy, rewritesEnabled, languageSemantics, durableReplay, cordisToolsEnabled }, promptText, programToolInventoryAvailable) {
   const looseTopLevelRedeclarations = bindingPolicy.variableRedeclarations
   const looseTopLevelFunctionClassRedeclarations = bindingPolicy.functionClassRedeclarations
   const autoRewriteImports = rewritesEnabled.autoRewriteImports
@@ -108,7 +108,8 @@ function replGuidance({ bindingPolicy, rewritesEnabled, languageSemantics, durab
     prose(PROMPT_SLOT_IDS.guidanceOpening),
     prose(PROMPT_SLOT_IDS.guidanceErrorRecovery),
     withDerived(PROMPT_SLOT_IDS.guidanceCellConventions, cellConventions),
-    prose(PROMPT_SLOT_IDS.guidanceCapabilities),
+    programToolInventoryAvailable ? prose(PROMPT_SLOT_IDS.guidanceCapabilities)
+      : 'Use the host-provided SDK for program APIs. Pass an explicit argument object to native tools, using `{}` when the tool accepts empty input. Use `code.run` for isolated execution of source held as data. Program API references expire when their cell ends. Reusable helpers must read the current namespace when called.',
     withDerived(PROMPT_SLOT_IDS.guidanceExecutionWorld, `${recovery}${cordisToolsEnabled ? ` ${cordisRecovery}` : ''}`),
   ]
   return paragraphs.filter(paragraph => paragraph.trim().length > 0).join('\n\n')
@@ -415,7 +416,9 @@ function installPtCRuntime(ctx, resolvedConfig, seam, toolSchemasForAgent, toolS
       workerReclaimMs: activeConfig.workerReclaimMs,
       valueLimits: valueLimitsFromConfig(activeConfig),
     })
+    const programToolInventoryAvailable = (agent, admission) => hasProgramToolInventory(ctx.tools, agent, admission)
     capabilityEnvironment = createCapabilityEnvironment({ ctx, config: activeConfig,
+      programToolInventoryAvailable,
       toolSchemasForAgent: toolSdkSchemasForAgent,
       // The panel's binding rows report the same catalog `/binding` acts on, so the
       // read borrows the bindings owner's `list()` instead of opening a second store.
@@ -434,6 +437,7 @@ function installPtCRuntime(ctx, resolvedConfig, seam, toolSchemasForAgent, toolS
       sessionId,
       toolSchemasForAgent: toolSdkSchemasForAgent,
       capabilityEnvironment,
+      programToolInventoryAvailable,
       userBindingDraftForAgent: agent => userBindings.draftCapabilityForAgent(agent),
       bindingSubmissionForAgent: (agent, ensureLease, onAccepted) => userBindings.submissionForAgent(agent, ensureLease, onAccepted),
     })
@@ -457,6 +461,7 @@ function installPtCRuntime(ctx, resolvedConfig, seam, toolSchemasForAgent, toolS
       sessionId,
       toolSchemasForAgent,
       capabilityEnvironment,
+      programToolInventoryAvailable,
       declaresRunCode: agent => runCodeDefinitionFor(ctx.tools, agent) !== undefined,
       userBindingsForAgent: agent => userBindings.snapshotForAgent(agent),
       setAgentPresentation: (agent, presentation) => (
@@ -467,8 +472,17 @@ function installPtCRuntime(ctx, resolvedConfig, seam, toolSchemasForAgent, toolS
       name: 'tools:ptc-plus-repl',
       order: 98,
       text: context => {
-        if (runCodeDefinitionFor(ctx.tools, context?.scope) === undefined) return ''
-        return replGuidance(guidancePolicies(activeConfig), resolvePromptTextConfig(activeConfig))
+        const toolStep = context?.toolStep
+        const definition = toolStep === undefined ? runCodeDefinitionFor(ctx.tools, context?.scope)
+          : toolStep.declarations.find(definition => definition.name === RUN_CODE)
+        if (definition === undefined) return ''
+        const admission = toolStep === undefined ? undefined : { toolStep }
+        const scope = context?.scope
+        const policies = guidancePolicies(activeConfig)
+        const cordisToolsEnabled = policies.cordisToolsEnabled
+          && toolSchemasForAgent(scope, admission).some(schema => typeof schema.name === 'string' && schema.name.startsWith('cordis_'))
+        return replGuidance({ ...policies, cordisToolsEnabled }, resolvePromptTextConfig(activeConfig),
+          programToolInventoryAvailable(scope, admission))
       },
     }))
     let unreadableTransportReported = false
@@ -489,7 +503,8 @@ function installPtCRuntime(ctx, resolvedConfig, seam, toolSchemasForAgent, toolS
       return projected
     }))
     disposers.push(() => capabilityEnvironment.dispose())
-    disposers.push(ctx.on('agent/pre-step', (payload, next) => capabilityEnvironment.preStep(payload, next), { prepend: true }))
+    disposers.push(ctx.on('agent/pre-step', (payload, next) => capabilityEnvironment.preStep(payload, next,
+      directSurface.stepAdmissionForRequest(payload.agent, payload.signal)), { prepend: true }))
     disposers.push(ctx.on('agent/created', ({ agent }) => {
       if (runCodeDefinitionFor(ctx.tools, agent) !== undefined) {
         runtimeBridge.prepareAgent(agent)
@@ -609,7 +624,7 @@ function installPtCRuntime(ctx, resolvedConfig, seam, toolSchemasForAgent, toolS
           .then(result => directSurface.argumentDiagnostic(exec, result))
       }
       if (exec.name === EDIT_RUN_CODE) return runtimeBridge.withSubmission(exec, next)
-      capabilityEnvironment.validateSupply(exec.agent, exec.name, exec.arguments)
+      capabilityEnvironment.validateSupply(exec.agent, exec.name, exec.arguments, hostExecutionProgramAdmission(ctx.tools, exec))
       capabilityEnvironment.admitted(exec)
       return next()
     }))
@@ -752,13 +767,11 @@ function applyWithExecutionSeam(ctx, resolvedConfig, seam, volatileHost, volatil
   // The second argument is the step's admission. Naming it is how a caller states the set
   // the Host actually delivers for that step; omitting it reads every definition
   // registered at this scope, which is the only view a call outside a model step has.
-  const toolSchemasForAgent = (agent, toolSet = undefined) => typeof ctx.tools.schemas === 'function'
-    ? ctx.tools.schemas(agent, toolSet)
-    : []
+  const toolSchemasForAgent = (agent, admission) => hostProgramToolSchemas(ctx.tools, agent, admission)
   // SDK contracts include output schemas; model-facing schemas remain unchanged. The
   // admission is read through the same registry, so a contract describes the definition
   // this step delivers rather than one the registry would resolve.
-  const toolSdkSchemasForAgent = (agent, toolSet = undefined) => toolSdkSchemas(ctx.tools, agent, toolSet)
+  const toolSdkSchemasForAgent = (agent, admission) => toolSdkSchemas(ctx.tools, agent, admission)
   const sessionId = agent => {
     const id = agent?.session?.id ?? agent?.id
     return id === undefined ? undefined : String(id)

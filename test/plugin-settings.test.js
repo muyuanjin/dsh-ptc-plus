@@ -25,8 +25,8 @@ after(async () => {
 })
 
 const TEST_CORDIS_TOOL_NAMES = Object.freeze([
-  'test_cordis_inspect',
-  'test_cordis_run',
+  'cordis_test_inspect',
+  'cordis_test_run',
 ])
 const require = createRequire(import.meta.url)
 const CORDIS_PRESET_PATH = join(
@@ -1253,12 +1253,23 @@ test('startup settings mount Cordis tools before the first PTC request', async (
     },
   }
   const { ctx, cleanups } = hostContext(settingsContext(scope), [agent], { pluginPackages })
-  apply(ctx)
-  const assembly = await ctx.systemPrompt.assemble({ scope: agent })
-  assert.deepEqual(assembly.tools.map(tool => tool.name), TEST_CORDIS_TOOL_NAMES)
-  assert.deepEqual(TEST_CORDIS_TOOL_NAMES.filter(name => definitions.has(name)), TEST_CORDIS_TOOL_NAMES)
-  assert.equal(skillCatalog.has(CORDIS_SKILL_NAME), true)
-  for (const cleanup of cleanups.reverse()) await cleanup()
+  ctx.tools.schemas = viewingScope => viewingScope === agent ? [...definitions.values()] : []
+  try {
+    await apply(ctx)
+    const assembly = await ctx.systemPrompt.assemble({ scope: agent })
+    assert.deepEqual(assembly.tools.map(tool => tool.name), TEST_CORDIS_TOOL_NAMES)
+    assert.deepEqual(TEST_CORDIS_TOOL_NAMES.filter(name => definitions.has(name)), TEST_CORDIS_TOOL_NAMES)
+    assert.equal(skillCatalog.has(CORDIS_SKILL_NAME), true)
+
+    const guidance = request => request.sections.find(section => section.name === 'tools:ptc-plus-repl').text
+    const scoped = guidance(assembly)
+    assert.match(scoped, /Keep large Cordis plugin source in a binding before the tool call/)
+    assert.match(scoped, /can be reused after an error/)
+    assert.match(scoped, /repeat the call only when its retry rules and current results establish that it is safe/)
+    assert.doesNotMatch(guidance(await ctx.systemPrompt.assemble()), /Cordis plugin source|Cordis parse/)
+  } finally {
+    for (const cleanup of cleanups.reverse()) await cleanup()
+  }
   assert.equal(TEST_CORDIS_TOOL_NAMES.some(name => definitions.has(name)), false)
   assert.equal(skillCatalog.has(CORDIS_SKILL_NAME), false)
 })
@@ -1276,18 +1287,6 @@ test('propagates asynchronous composition activation failure without settings', 
 
   assert.equal(executionInstalled(host.runtime), false)
   assert.equal(TEST_CORDIS_TOOL_NAMES.some(name => cordis.definitions.has(name)), false)
-  for (const cleanup of host.cleanups.reverse()) await cleanup()
-})
-
-test('adds Cordis failed-cell binding reuse guidance only when Cordis is enabled', async () => {
-  const scope = settingsScope({ enabled: true, cordisToolsEnabled: true })
-  const { agent } = cordisAgent()
-  const host = hostContext(settingsContext(scope), [agent])
-  apply(host.ctx)
-  const guidance = host.sections.find(section => section.name === 'tools:ptc-plus-repl')?.text({})
-  assert.match(guidance, /Keep large Cordis plugin source in a binding before the tool call/)
-  assert.match(guidance, /can be reused after an error/)
-  assert.match(guidance, /repeat the call only when its retry rules and current results establish that it is safe/)
   for (const cleanup of host.cleanups.reverse()) await cleanup()
 })
 

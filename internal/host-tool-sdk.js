@@ -5,10 +5,8 @@
  *
  * 1. Which package renders model-facing tool schemas. One line publishes
  *    `jsonSchemaToTs`, `renderToolsSdk`, `jsonSchemaToPy` and `CodeRunFailedError`
- *    from the PTC tool executor and stops exporting them from the tool registry;
- *    earlier lines publish them only from the registry. A static import from
- *    either path makes the plugin fail to load on the other, so the binding is
- *    resolved once, at load time, from whichever package actually provides it.
+ *    from the PTC root registry, the PTC tool executor or the shared tool service.
+ *    Resolve the binding from whichever installed package publishes it.
  *
  * 2. Which package publishes the registry error classes. The renderer and the
  *    error class moved independently, so each is resolved from the package that
@@ -26,6 +24,7 @@
  *    treated as a host without an executor.
  */
 const RENDERER_CANDIDATES = [
+  '@deepseek-ai/dsh-tool-registry-ptc',
   '@deepseek-ai/dsh-tool-executor-ptc',
   '@deepseek-ai/dsh-tools',
 ]
@@ -93,6 +92,68 @@ export const jsonSchemaToTs = renderers.api.jsonSchemaToTs
 export const renderToolsSdk = renderers.api.renderToolsSdk
 export const ToolNotFoundError = errors.api.ToolNotFoundError
 
+const mountedPtcRoots = new WeakMap()
+
+/** Associate a root mounted by the plugin with its public binding view. */
+export function mountHostPtcRoot(ctx, registry) {
+  const entry = registry.get('run_code')
+  ctx.effect(function* () {
+    // Accepted Host batches can still hold the entry after root withdrawal.
+    mountedPtcRoots.set(entry, registry)
+    yield registry.mountRoot()
+  })
+}
+
+function inventoryRegistry(tools, scope, admission) {
+  if (!usesToolRegistryRoots(tools)) return undefined
+  const { toolStep, transport } = admission ?? {}
+  const entry = toolStep === undefined ? transport ?? lookupRootEntry(tools, scope, 'run_code')
+    : toolStep.declarations.find(definition => definition.name === 'run_code')
+  if (entry === null) return undefined
+  if (entry === undefined) return tools
+  // An environment registry can offer a derived definition for the same program.
+  for (let definition = entry; definition !== undefined; definition = definition.origin) {
+    const registry = mountedPtcRoots.get(definition)
+    if (registry !== undefined) return registry
+  }
+}
+
+/** Carry the Host's admitted step and, outside a step, its accepted transport. */
+export function hostExecutionProgramAdmission(tools, execution) {
+  if (!usesToolRegistryRoots(tools) || execution === undefined) return undefined
+  const { toolStep, definition } = execution
+  const transport = definition?.name === 'run_code' ? definition : undefined
+  if (toolStep !== undefined || transport !== undefined) return { toolStep, transport }
+}
+
+export function hasProgramToolInventory(tools, scope, admission) {
+  return typeof tools?.schemas === 'function' || inventoryRegistry(tools, scope, admission) !== undefined
+}
+
+/** Read the selected root's definitions through the same step it uses to render its SDK. */
+export function hostProgramToolDefinitions(tools, scope, admission) {
+  const registry = inventoryRegistry(tools, scope, admission)
+  if (registry === undefined) return undefined
+  const toolStep = admission?.toolStep
+  if (registry === tools) return toolStep?.declarations ?? tools.getAll(scope)
+  if (toolStep !== undefined && !registry.declaredBy(toolStep)) return []
+  return registry.bindings(scope, toolStep)
+}
+
+export function hostProgramToolDefinition(tools, scope, name) {
+  if (!usesToolRegistryRoots(tools)) return tools?.get?.(name, scope)
+  return hostProgramToolDefinitions(tools, scope)?.find(definition => definition.name === name)
+}
+
+export function hostProgramToolSchemas(tools, scope, admission) {
+  if (typeof tools?.schemas === 'function') return tools.schemas(scope, admission)
+  return hostProgramToolDefinitions(tools, scope, admission)?.map(projectHostToolSchema) ?? []
+}
+
+export function projectHostToolSchema(definition) {
+  return errors.api.projectToolSchema(definition, false)
+}
+
 const inspectableValue = (await loadCandidate('@deepseek-ai/dsh-ptc-runtime'))?.PtcInspectableValue
 
 export function hostBindingValue(value) {
@@ -130,6 +191,24 @@ export function hostToolExecutor(tools, scope) {
     // No executor is selected for this scope, or its selection was withdrawn.
     return undefined
   }
+}
+
+export function usesToolRegistryRoots(tools) {
+  return typeof tools?.setRoot === 'function'
+}
+
+/** Distinguish an absent entry from a scope with no selected root. */
+function lookupRootEntry(tools, scope, name) {
+  try {
+    return tools?.get?.(name, scope)
+  } catch (error) {
+    if (usesToolRegistryRoots(tools) && error?.code === 'TOOL_REGISTRY_UNAVAILABLE') return null
+    throw error
+  }
+}
+
+function registeredTransport(tools, scope, name) {
+  return lookupRootEntry(tools, scope, name) ?? undefined
 }
 
 /**
@@ -197,7 +276,7 @@ export function hostTransportDefinition(tools, scope, name) {
   // The registry answers a lookup by the reserved name, so any definition it
   // returns is this host's transport. Whether it carries the projection the
   // plugin needs is the caller's diagnostic, not a reason to search elsewhere.
-  const registered = typeof tools?.get === 'function' ? tools.get(name, scope) : undefined
+  const registered = registeredTransport(tools, scope, name)
   if (registered !== null && typeof registered === 'object') return registered
   const executor = hostToolExecutor(tools, scope)
   if (executor === undefined) return undefined
@@ -245,7 +324,7 @@ export function hostTransportDefinition(tools, scope, name) {
 export function hostTransportUnreadable(tools, scope, name = 'run_code') {
   const executor = hostToolExecutor(tools, scope)
   if (executor === undefined) return false
-  const registered = typeof tools?.get === 'function' ? tools.get(name, scope) : undefined
+  const registered = registeredTransport(tools, scope, name)
   if (registered !== null && typeof registered === 'object') return false
   return executorOwnsTransport(executor, name)
     && executorTransports.get(executor)?.get(name) === undefined
@@ -275,15 +354,20 @@ export function sessionExecutionAvailable(tools, scope, name = 'run_code') {
  * @param {object} tools - the host tool registry (`ctx.tools`).
  * @param {object} execution - call identity, arguments, agent and signal.
  * @param {object} [ctx] - the owning plugin context, required for nested execution.
+ * @param {object} [rootTransport] - the Host-accepted parent definition for a derived cell.
  * @returns {Promise<object>} this call's settled result.
  */
-export async function dispatchToolCall(tools, execution, ctx) {
-  if (typeof tools?.selectExecutor !== 'function') return tools.execute(execution)
+export async function dispatchToolCall(tools, execution, ctx, rootTransport) {
+  if (!usesToolRegistryRoots(tools) && typeof tools?.selectExecutor !== 'function') return tools.execute(execution)
   if (execution.parent !== undefined) {
     if (ctx === undefined) throw new Error('ptc-plus: nested Host execution requires its owning context')
     const { ToolExecutionPipeline } = await import('@deepseek-ai/dsh-tools/pipeline')
     const pipeline = new ToolExecutionPipeline(ctx, {
-      get: (name, scope) => hostTransportDefinition(tools, scope, name),
+      get(name, scope, toolStep) {
+        if (!usesToolRegistryRoots(tools)) return hostTransportDefinition(tools, scope, name)
+        const definition = rootTransport?.name === name ? rootTransport : undefined
+        return definition !== undefined && (toolStep?.declares(definition) ?? true) ? definition : undefined
+      },
     })
     const prepared = await pipeline.prepare(execution)
     const outcome = prepared.kind === 'dispatch' ? await pipeline.dispatch(prepared.exec) : prepared
@@ -293,6 +377,7 @@ export async function dispatchToolCall(tools, execution, ctx) {
     calls: [{ id: execution.callId, name: execution.name, arguments: JSON.stringify(execution.arguments) }],
     signal: execution.signal,
     ...(execution.agent === undefined ? {} : { agent: execution.agent }),
+    ...(execution.toolStep === undefined ? {} : { toolStep: execution.toolStep }),
   })
   const matched = settled?.results?.find(entry => entry.callId === execution.callId)
   if (matched === undefined) {

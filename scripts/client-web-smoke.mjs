@@ -262,8 +262,10 @@ async function verifyBindingScroll(rpc) {
       enabled: mode !== 'native-client', enhancedToolView: mode === 'enhanced',
     } })
     await page.locator('.ptcPlusBindingCommand').waitFor({ state: mode === 'native-client' ? 'detached' : 'visible' })
-    await page.locator('.ptcPlusTool').waitFor({ state: mode === 'enhanced' ? 'attached' : 'detached' })
-    if (mode === 'enhanced') await assertToolTypography(page.locator('.ptcPlusTool'), 'packed web/enhanced tool')
+    const nativeTool = page.locator('[data-tool="run_code"]')
+    const enhancedTool = page.locator('.ptcPlusTool')
+    const program = page.locator('[data-program-call="run_code"]').first()
+    const group = page.locator('[data-chat-group-key]').filter({ has: program.or(nativeTool).or(enhancedTool) }).first()
     for (const [width, height] of [[390, 1000], [1440, 1000], [1440, 1200]]) {
       await page.setViewportSize({ width, height })
       if (width < 1024) await page.locator('[data-sidebar-collapsed=true]').waitFor()
@@ -278,15 +280,19 @@ async function verifyBindingScroll(rpc) {
           await source.locator('summary').click()
         }
         await captureBindingScroll(`${mode}/process-${processOpen}/source-${sourceOpen}`)
-        if (mode === 'enhanced' && processOpen) {
-          const group = page.locator('[data-chat-group-key]').filter({ has: page.locator('.ptcPlusTool') }).first()
-          if (await group.count()) {
-            const groupDisclosure = group.locator(':scope > div > button[aria-controls]').first()
-            if (await groupDisclosure.isVisible() && await groupDisclosure.getAttribute('aria-expanded') === 'false') {
-              await groupDisclosure.click()
-            }
+        if (!processOpen) continue
+        if (await group.count()) {
+          const groupDisclosure = group.locator(':scope > div > button[aria-controls]').first()
+          if (await groupDisclosure.isVisible() && await groupDisclosure.getAttribute('aria-expanded') === 'false') {
+            await groupDisclosure.click()
           }
-          const tool = page.locator('.ptcPlusTool:visible').first()
+        }
+        // DSH mounts the program's keyed tool view inside its own disclosure.
+        const programDisclosure = program.locator('[data-disclosure-row][aria-expanded]').first()
+        const openProgram = await program.count() > 0 && await programDisclosure.getAttribute('aria-expanded') === 'false'
+        if (openProgram) await programDisclosure.click()
+        if (mode === 'enhanced') {
+          const tool = enhancedTool.first()
           await tool.waitFor()
           await tool.scrollIntoViewIfNeeded()
           assert.ok(await tool.locator('.ptcPlusFeature').count() >= 2,
@@ -305,7 +311,11 @@ async function verifyBindingScroll(rpc) {
           await disclosure.focus()
           await page.keyboard.press('Enter')
           await tool.locator('.ptcPlusToolBody').waitFor({ state: 'detached' })
+        } else {
+          await nativeTool.first().waitFor()
+          await enhancedTool.waitFor({ state: 'detached' })
         }
+        if (openProgram) await programDisclosure.click()
       }
     }
   }
@@ -1481,7 +1491,7 @@ export async function main(argv = process.argv.slice(2)) {
     page.on('console', message => {
       if (message.type() === 'error') consoleErrors.push({ text: message.text(), url: message.location().url })
     })
-    await page.goto(url)
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 })
     await page.waitForFunction(() => document.querySelector('[data-slot="root"]'), null, { timeout: 60000 })
     assert.equal(await page.getByText('Failed to load plugins', { exact: true }).count(), 0)
     const welcome = page.getByRole('button', { name: /^(Continue|继续)$/ })
@@ -1526,17 +1536,11 @@ export async function main(argv = process.argv.slice(2)) {
       await page.getByRole('button', { name: 'New session in workspace', exact: true }).click()
       const composer = page.locator(composerSelector)
       await composer.waitFor({ timeout: 30000 })
+      await rpc('session/flush', { cwd: workspace })
+      const beforeMenu = await sessionLogBytes()
       const workspaceHeader = `"cwd":${JSON.stringify(workspace)}`
-      let beforeMenu
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        const logs = await sessionLogBytes()
-        if (logs.some(([, source]) => source.includes(workspaceHeader))) {
-          beforeMenu = logs
-          break
-        }
-        await new Promise(resolve => setTimeout(resolve, 100))
-      }
-      assert.ok(beforeMenu, 'The selected workspace session header was not persisted')
+      assert.ok(beforeMenu.some(([, source]) => source.includes(workspaceHeader)),
+        'The selected workspace session header was not persisted')
       const entry = page.locator('.ptcPlusAuthorButton')
       const verifyPendingMenuDismissal = async operation => {
         const matches = request => request.url().endsWith('/api/ptcPlusBindings/invoke')
@@ -2142,8 +2146,10 @@ export async function main(argv = process.argv.slice(2)) {
       await verifyWorkbenchReload(page.locator('.ptcPlusConsole .ptcPlusBindings'), 'repl')
       assert.equal(await page.locator('.ptcPlusSourceBody .cm-content').count(), 0)
       await page.locator('.ptcPlusSourceToggle').click()
-      await page.locator('.ptcPlusSourceCode pre.shiki').waitFor()
-      const sourceColors = await page.locator('.ptcPlusSourceCode pre.shiki span[style]').evaluateAll(elements => (
+      const implementation = page.locator('.ptcPlusSourceCode')
+      await implementation.scrollIntoViewIfNeeded()
+      await implementation.locator('pre.shiki').waitFor()
+      const sourceColors = await implementation.locator('pre.shiki span[style]').evaluateAll(elements => (
         [...new Set(elements.map(element => getComputedStyle(element).color))]
       ))
       assert.ok(sourceColors.length > 1, 'Read-only implementation source has no syntax highlighting')
@@ -2201,7 +2207,7 @@ export async function main(argv = process.argv.slice(2)) {
       assert.equal(await page.locator('.ptcPlusSourceBody .cm-content').count(), 0)
       await execute('typeof current', 'undefined')
       await page.locator('.ptcPlusSourceToggle').click()
-      await page.locator('.ptcPlusSourceCode').getByRole('button', { name: 'Copy code', exact: true }).click()
+      await implementation.getByRole('button', { name: 'Copy code', exact: true }).click()
       const savedSource = await page.evaluate(() => navigator.clipboard.readText())
       assert.equal(savedSource.replace(/\r\n/g, '\n'), editedSource)
       await consoleInput.fill('await new Promise(() => {})')

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createCordisRecoveryPolicy } from '../internal/direct-surface-owner.js'
+import { createCordisRecoveryPolicy, createDirectSurfaceOwner } from '../internal/direct-surface-owner.js'
 import { sessionRuntimeContexts } from '../internal/runtime-contexts.js'
+import { CONFIG_DEFAULTS } from '../internal/config-spec.js'
 import { projectSessionLog } from '../internal/session-log-view.js'
 import { appendRunCodeEvents, fixture } from './plugin-fixture.js'
 
@@ -10,6 +11,7 @@ const TIP_CONFIG = Object.freeze({ enabled: false, cooldownMessages: 2, escalati
 function recoveryContexts(agent, policy) {
   return sessionRuntimeContexts(agent, TIP_CONFIG, {
     cordisRecoveryRequired: view => policy.required(agent, view),
+    cordisInspectAvailable: true,
   }).contexts
 }
 
@@ -48,6 +50,33 @@ test('projects only normalized Cordis call facts from persisted journals', async
     calls: 0,
     inspections: 0,
   })
+})
+
+test('historical Cordis guidance offers Inspect only when the step delivers an Inspect member', async () => {
+  const agent = { id: 'historical-cordis-stock-root' }
+  const inspect = { name: 'cordis_inspect_self' }
+  const owner = createDirectSurfaceOwner({
+    editTransport: { isInstalled: () => true, ensureInstalled() {} },
+    runtimeConfig: { ...CONFIG_DEFAULTS, cordisToolsEnabled: true },
+    canonicalizeToolCalls: false,
+    sessionId: current => current.id,
+    toolSchemasForAgent: (_, { toolStep }) => toolStep.schemas,
+    programToolInventoryAvailable: (_, { toolStep }) => toolStep.schemas.length > 0,
+    sessionLogView: () => ({ cordisTranscript: { calls: 1, inspections: 0 } }),
+  })
+  const assembly = {
+    sections: [{ name: 'tools:ptc-only', text: 'Code only' }, { name: 'tools:sdk', text: 'Program SDK' }],
+    contexts: [], variables: {}, tools: [{ name: 'run_code', parameters: {
+      type: 'object', properties: { code: { type: 'string' }, description: { type: 'string' } }, required: ['code'],
+    } }],
+  }
+  for (const schemas of [[], [inspect]]) {
+    const signal = new AbortController().signal
+    await owner.assemble(assembly, { agent, signal, toolStep: { schemas } }, async () => assembly)
+    const recovery = owner.contextsForRequest({ agent, signal }).find(context => context.name === 'tools:ptc-plus-cordis-recovery')
+    assert.match(recovery.text, /historical data/u)
+    assert.equal(recovery.text.includes('call the live read-only Cordis Inspect'), schemas.length > 0)
+  }
 })
 
 test('keeps recovered Cordis guidance until a new successful live inspection', async (t) => {

@@ -29,7 +29,7 @@ import { sessionEvents } from './session-events.js'
 import { deepEqualJson, snapshotJsonValue } from '@deepseek-ai/dsh-util-values'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { RUN_CODE } from './runtime-bridge-owner.js'
-import { dispatchToolCall } from './host-tool-sdk.js'
+import { dispatchToolCall, usesToolRegistryRoots } from './host-tool-sdk.js'
 import { CAPABILITY_EVIDENCE_KEY } from './capability-environment.js'
 import { isRecord } from './record-utils.js'
 import {
@@ -87,28 +87,16 @@ function nestedEditStart(sessionLog, exec) {
   // edit path refolds that slice with pruning disabled and reads the cell from
   // there. Only when the log itself cannot supply it does the edit report that the
   // retention window cut it.
-  if (target === undefined && view.retentionSummary !== undefined) {
+  if (view.editableSourceRequiresLog) {
     const refolded = refoldEditableSettlement(events.slice(0, index + 1), view.retentionSummary)
     target = refolded.run
-    // The summary is the checkpoint's only record of a dropped cluster; the log is
-    // the authority. When the two disagree the edit must not proceed on either.
-    //
-    // This call site cannot produce that disagreement: the summary and the refold
-    // come from the same fold of the same event slice, and the run the refold reads
-    // is the one the pruned fold pins, so `refoldEditableSettlement` never finds a
-    // summary record for it. The comparison stays for the exported contract, which
-    // covers both outcomes in test/projection-retention.test.js.
-    /* c8 ignore start -- same-fold determinism: the call site cannot disagree with itself (see above) */
+    /* c8 ignore start -- the summary and the target are derived from the same raw observation */
     if (refolded.mismatch) {
-      return { startSeq: event.seq, rootCallSeq, target: undefined, retentionSummary: view.retentionSummary,
-        summaryMismatch: true }
+      return { startSeq: event.seq, rootCallSeq, summaryMismatch: true }
     }
     /* c8 ignore stop */
   }
-  // The summary travels with the target so an unavailable edit can say why it is
-  // unavailable: the cell fell outside the retention window instead of never
-  // existing.
-  return { startSeq: event.seq, rootCallSeq, target, retentionSummary: view.retentionSummary }
+  return { startSeq: event.seq, rootCallSeq, target, sourceRequiresLog: view.editableSourceRequiresLog }
 }
 
 function unavailableDerivedResult(inner) {
@@ -232,7 +220,7 @@ export function createEditTransportOwner(ctx, {
       throw new Error('ptc-plus: edit_run_code requires a unique persisted PTC sub-call start')
     }
     const target = start.target
-    /* c8 ignore start -- reachable only through `nestedEditStart`'s mismatch, which cannot disagree with itself (see there) */
+    /* c8 ignore start -- the summary and the target are derived from the same raw observation */
     if (start.summaryMismatch === true) {
       return { accepted: false, scheduled: false,
         reason: `${PRUNED_SUMMARY_MISMATCH} / ${PRUNED_SUMMARY_MISMATCH_EN}` }
@@ -240,9 +228,9 @@ export function createEditTransportOwner(ctx, {
     /* c8 ignore stop */
     if (target?.source === undefined || target.callSeq === undefined) {
       return { accepted: false, scheduled: false,
-        reason: start.retentionSummary === undefined
-          ? 'no run_code cell is currently eligible for safe editing'
-          : `${PRUNED_EDIT} / ${PRUNED_EDIT_EN}` }
+        reason: start.sourceRequiresLog
+          ? `${PRUNED_EDIT} / ${PRUNED_EDIT_EN}`
+          : 'no run_code cell is currently eligible for safe editing' }
     }
     const edited = editRejectedCell(args, target.source)
     if (!edited.edited) {
@@ -309,10 +297,13 @@ export function createEditTransportOwner(ctx, {
         const data = { rootCallId: exec.rootCallId, parentCallId: rootExec.callId,
           subCallId: `${String(exec.callId)}:derived`, name: RUN_CODE, arguments: argumentsValue }
         const executionStart = agent.session.append('tool/ptc-dispatch-start', data)
+        const parent = usesToolRegistryRoots(ctx.tools)
+          ? { token: rootExec.token, environment: rootExec.environment } : rootExec.token
         const derivedExec = { callId: data.subCallId, rootCallId: data.rootCallId,
-          parent: rootExec.token, name: RUN_CODE, arguments: argumentsValue, agent, signal: rootSignal,
-          ...(rootExec.toolSet === undefined ? {} : { toolSet: rootExec.toolSet }) }
-        const dispatch = () => dispatchToolCall(ctx.tools, derivedExec, ctx)
+          parent, name: RUN_CODE, arguments: argumentsValue, agent, signal: rootSignal,
+          ...(rootExec.toolSet === undefined ? {} : { toolSet: rootExec.toolSet }),
+          ...(rootExec.toolStep === undefined ? {} : { toolStep: rootExec.toolStep }) }
+        const dispatch = () => dispatchToolCall(ctx.tools, derivedExec, ctx, rootExec.definition)
         const tentative = await executeTentative(executionStart.seq, start.rootCallSeq,
           dispatch, executionLog, derivedExec)
         const inner = tentative.result

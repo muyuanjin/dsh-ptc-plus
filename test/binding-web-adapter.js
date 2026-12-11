@@ -10,7 +10,7 @@ const answer = Array.from({ length: 14 }, (_, index) => `Review item ${index + 1
 // The probe marker lets the acceptance start a turn the fixture itself holds open.
 export const probeMarker = '[[ptc-approval-probe]]'
 export const probeReason = 'fixture probe requires one Host approval decision'
-export const inject = ['llm', 'typert', 'settings', 'workspaceRegistry', 'tools']
+export const inject = ['llm', 'typert', 'settings', 'workspaceRegistry', 'tools', 'agents', 'sessions']
 
 /** Deterministic Web fixture: no HTTP provider, credentials, or model requests. */
 export function apply(ctx) {
@@ -38,6 +38,10 @@ export function apply(ctx) {
       await ctx.settings.update(args.ns, args.patch)
     } else if (method === 'workspace/create') {
       await ctx.workspaceRegistry.create(args.request.path)
+    } else if (method === 'session/flush') {
+      const agents = ctx.agents.list().filter(agent => agent.session.header.cwd === args.cwd)
+      if (agents.length !== 1) throw new Error(`Expected one live session in ${args.cwd}, found ${agents.length}`)
+      await ctx.sessions.flush(agents[0].session)
     } else if (method === 'probe/arm') {
       probesArmed += 1
     } else if (method === 'probe/release') {

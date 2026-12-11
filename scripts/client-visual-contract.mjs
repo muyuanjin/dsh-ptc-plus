@@ -56,8 +56,10 @@ export async function settleVisual(page) {
   await page.evaluate(async limit => {
     // getAnimations flushes pending style changes, including CSS transitions
     // started by the preceding input. Unanimated controls need no frame wait.
+    // Scroll-driven effects advance with their scroll position and may remain active indefinitely.
     const activeAnimations = () => document.getAnimations().filter(animation =>
-      (animation.playState === 'running' || animation.pending)
+      animation.timeline instanceof DocumentTimeline
+      && (animation.playState === 'running' || animation.pending)
       && animation.effect?.getComputedTiming().iterations !== Infinity)
     let running = activeAnimations()
     if (running.length === 0) return

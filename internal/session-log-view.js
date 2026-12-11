@@ -1,9 +1,10 @@
 import { isEnvironmentResetEvent } from './session-journal-schema.js'
 import {
   advanceSessionTimeline, createSessionTimelineState, factDigest, replaySessionTimelineFact, withFullRetention,
-  retentionSummaryOf, validateRetentionSummary, validateSessionTimelineState, admissionReplayBudget,
+  retentionSummaryOf, settlementRecordAt, validateSessionTimelineState, admissionReplayBudget,
 } from './session-journal-recovery.js'
 import { isCanonicalSequence } from './session-journal.js'
+import { digestOf } from './projection-retention.js'
 import { advanceSessionSurface, readSessionLog, sessionEvents } from './session-events.js'
 import { readRuntimeMessage } from './runtime-messages.js'
 import { deepEqualJson, isJsonValue } from '@deepseek-ai/dsh-util-values'
@@ -125,9 +126,10 @@ function applyLogEvent(state, event, index = event?.seq,
   let visibleRuntimeMessages = state.visibleRuntimeMessages
   if (timeline === state.timeline && sections === undefined && ptc === undefined && unresolvedAdoption === undefined
     && contextStep === state.contextStep && surfaceNodes === state.surfaceNodes) return state
-  const next = { ...state, timeline, contextStep,
-    logFacts: [...state.logFacts, deepFreeze({ index, event: presentationEvent(event) })],
-  }
+  const settlement = event?.type === 'tool/result' ? settlementRecordAt(timeline, event.seq) : undefined
+  const logFact = { index, event: presentationEvent(event),
+    ...(settlement === undefined ? {} : { settlementDigest: digestOf(settlement) }) }
+  const next = { ...state, timeline, contextStep, logFacts: [...state.logFacts, deepFreeze(logFact)] }
   next.runtimeHistory = advanceRuntimeHistory(state.runtimeHistory, {
     sections, notice: ptc?.form === 'notice' ? ptc.name : undefined,
     snapshot: ptc?.form === 'snapshot', catalog: ptc?.form === 'catalog',
@@ -172,9 +174,8 @@ export function createSessionLogProjection(options = {}) {
   const replayBudget = admissionReplayBudget(options.replayBudgetBytes)
   return Object.freeze({
     key: SESSION_LOG_PROJECTION_KEY,
-    // 16 classifies damaged reset recovery targets separately from failed calls.
-    // Refold older caches to retain their reset corruption evidence.
-    stateVersion: 16,
+    // Refold prior checkpoints to distinguish a deferred edit that needs raw source.
+    stateVersion: 18,
     stateSchema: Object.freeze({ parse(value) {
       if (!isJsonValue(value) || !isRecord(value) || !isRecord(value.timeline)
         || typeof value.timeline.openTurn !== 'boolean' || typeof value.timeline.found !== 'boolean'
@@ -203,11 +204,15 @@ export function createSessionLogProjection(options = {}) {
       const timelineFacts = new Map(value.timeline.eventFacts.map(fact => [fact.eventIndex, fact]))
       let lastIndex = -1
       for (const fact of value.logFacts) {
-        if (!isRecord(fact) || Object.keys(fact).some(key => !['index', 'event'].includes(key))
+        if (!isRecord(fact) || Object.keys(fact).some(key => !['index', 'event', 'settlementDigest'].includes(key))
           || !isCanonicalSequence(fact.index) || fact.index <= lastIndex
           || !isRecord(fact.event) || !isCanonicalSequence(fact.event.seq) || typeof fact.event.type !== 'string'
           || !deepEqualJson(presentationEvent(fact.event), fact.event)) {
           throw new TypeError('invalid PTC session-log projection checkpoint facts')
+        }
+        const settlement = fact.event.type === 'tool/result' ? settlementRecordAt(value.timeline, fact.event.seq) : undefined
+        if (fact.settlementDigest !== (settlement === undefined ? undefined : digestOf(settlement))) {
+          throw new TypeError('inconsistent PTC session-log projection checkpoint settlement identity')
         }
         // Reset facts are never dropped with retained cell clusters. Their log
         // identity must survive even when compaction prevents full replay below.
@@ -245,51 +250,37 @@ export function createSessionLogProjection(options = {}) {
       // carries a digest over its own bytes, so beyond that budget a payload edit
       // is still rejected without folding the whole session a second time.
       const summaryPresent = retentionSummaryOf(value.timeline) !== undefined
-      // A compacted checkpoint dropped whole clusters, so replaying the log can no
-      // longer reach the stored state. Admission proves the summary instead (below)
-      // and skips the replay entirely: it is both impossible to satisfy and the
-      // most expensive thing this file does.
+      // The timeline validator has checked the summary. Folded clusters lack the
+      // timeline facts needed for full projection replay.
       let replayBytes = 0
-      let replayComplete = true
+      let replayComplete = !summaryPresent
       let reconstructed = emptyLogState()
-      for (const fact of summaryPresent ? [] : value.logFacts) {
+      for (const fact of value.logFacts) {
         const timelineFact = timelineFacts.get(fact.index)
-        if (timelineFact === undefined) {
-          if (advanceSessionTimeline(reconstructed.timeline, fact.event, fact.index) !== reconstructed.timeline) {
-            throw new TypeError('inconsistent PTC session-log projection checkpoint missing timeline facts')
-          }
-        } else {
-          replayBytes += factDigest(timelineFact.event).length * 4
-          if (replayBytes > replayBudget) {
-            replayComplete = false
-            continue
-          }
+        if (replayComplete && timelineFact === undefined
+          && advanceSessionTimeline(reconstructed.timeline, fact.event, fact.index) !== reconstructed.timeline) {
+          throw new TypeError('inconsistent PTC session-log projection checkpoint missing timeline facts')
         }
-        const timeline = timelineFact === undefined ? reconstructed.timeline
-          : replaySessionTimelineFact(reconstructed.timeline, timelineFact, value.timeline.executableCalls)
+        if (replayComplete && timelineFact !== undefined) {
+          replayBytes += factDigest(timelineFact.event).length * 4
+          replayComplete = replayBytes <= replayBudget
+        }
+        const timeline = replayComplete && timelineFact !== undefined
+          ? replaySessionTimelineFact(reconstructed.timeline, timelineFact, value.timeline.executableCalls)
+          : reconstructed.timeline
         reconstructed = applyLogEvent(reconstructed, fact.event, fact.index, timeline)
       }
-      // A compacted checkpoint cannot be compared with the fold that produced it:
-      // the payload it dropped is gone from its own side. Admission proves the cut
-      // instead (below it stubs, at or above it text), which is the weaker, stated
-      // claim for compacted states. Non-compacted states keep the full comparison.
-      const summary = retentionSummaryOf(value.timeline)
-      if (summary === undefined) {
-        if (replayComplete && !deepEqualJson(withoutFactDigests(reconstructed), withoutFactDigests(value))) {
+      if (replayComplete) {
+        if (!deepEqualJson(withoutFactDigests(reconstructed), withoutFactDigests(value))) {
           throw new TypeError('inconsistent PTC session-log projection checkpoint facts')
         }
       } else {
-        // A compacted checkpoint dropped its old clusters, so replay can never
-        // reproduce it. Admission proves the summary instead: the retained window is
-        // contiguous with the boundary, nothing below it survives, and the chain is
-        // recomputed from the logged dropped range so the summary cannot certify
-        // itself.
-        // A compacted checkpoint cannot prove its chain from its own state: the fold
-        // that dropped the clusters also dropped the observations, and `logFacts`
-        // hold presentation facts only. Admission claims the boundary and range here;
-        // callers that hold the raw log verify the chain with
-        // `verifyRetentionSummaryAgainstEvents`.
-        validateRetentionSummary(value.timeline, summary)
+        // Message visibility is independent of missing execution payloads.
+        const { timeline: _timeline, runtimeHistory: _history, logFacts: _facts, ...presentation } = reconstructed
+        const { timeline: _storedTimeline, runtimeHistory: _storedHistory, logFacts: _storedFacts, ...storedPresentation } = value
+        if (!deepEqualJson(presentation, storedPresentation)) {
+          throw new TypeError('inconsistent PTC session-log projection checkpoint presentation')
+        }
       }
       return deepFreeze(value)
     } }),
@@ -416,6 +407,7 @@ export function projectSessionLog(agent, requestedEdit, projectedState, options 
     lastSuccessfulRunIndex: timeline.lastSuccessfulRunIndex,
     latestRun,
     editableRun,
+    editableSourceRequiresLog: timeline.openTurn && timeline.runSelectionIndex !== undefined && editableRun === undefined,
     repairSource: editableRun?.source,
     cordisTranscript,
     retentionSummary: timeline.retentionSummary ?? undefined,

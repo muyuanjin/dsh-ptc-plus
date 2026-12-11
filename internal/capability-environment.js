@@ -1,17 +1,16 @@
 import { capabilityRule, capabilityPolicyForConfig, capabilityPolicyFromRecord, changeCapabilityRule, effectiveCapabilitySettings, CAPABILITY_DISCLOSURES, CAPABILITY_INVENTORY_CATEGORIES } from './capability-policy.js'
 /** One session-owned capability view for presentation, discovery and preparation. */
 import { createHash } from 'node:crypto'
-import { jsonSchemaToTs, renderToolsSdk, ToolNotFoundError } from './host-tool-sdk.js'
+import { hostExecutionProgramAdmission, jsonSchemaToTs, renderToolsSdk, ToolNotFoundError } from './host-tool-sdk.js'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 // Namespace import, not a named one: an older host does not export the plugin-record
 // writer at all, and a missing named export would fail this module's load instead of
 // leaving the fallback carrier to the branch that checks for it.
-import * as dshSession from '@deepseek-ai/dsh-session'
 import { isModelInvocable, isUserInvocable } from '@deepseek-ai/dsh-skill'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { Context } from '@deepseek-ai/cordis'
 import * as spillPolicy from '@deepseek-ai/dsh-spill-policy'
-import { readSessionLog } from './session-events.js'
+import { appendSessionPluginRecord, readSessionLog } from './session-events.js'
 import { readCapabilityCommandReceipt } from './capability-command-receipt.js'
 import { createCapabilityPlan } from './capability-plan.js'
 import { bindingAdoptionOf } from './binding-adoption.js'
@@ -32,6 +31,8 @@ const EDIT_TRANSPORT = 'edit_run_code'
 const TRANSPORTS = new Set([DIRECT_TRANSPORT, EDIT_TRANSPORT])
 const LEGACY_NAVIGATION = 'Use capabilities.search({query}) to retrieve complete tool, Skill and MCP contracts. Unlisted capabilities remain discoverable. Skill descriptions are summaries; load the body with tools.skill({name}) before following it.'
 const NAVIGATION = 'Use capabilities.search({query}) to retrieve complete tool, Skill and MCP contracts. Unlisted capabilities remain discoverable. Skill descriptions are summaries; follow each Skill\'s declared invocation eligibility to load its body before following it.'
+const SUSPENDED_FORM = 'capability-inventory-suspended'
+const SUSPENDED_TEXT = 'The selected DSH PTC registry does not expose structured program tool definitions. Earlier PTC Plus capability plans, discovery instructions and calling-contract disclosures are suspended. Use the current DSH tool SDK.'
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const messageText = message => message?.content?.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? ''
 const byteLength = value => Buffer.byteLength(value, 'utf8')
@@ -281,11 +282,25 @@ export function capabilityPlanTextFromMessage(message, sessionId) {
   return message.content[0].text
 }
 
+function readInventorySuspension(message, sessionId) {
+  const source = message?.source
+  if (source?.kind !== PTC_MESSAGE_SOURCE_KIND || source.form !== SUSPENDED_FORM
+    || source.sessionId !== sessionId || messageText(message) !== SUSPENDED_TEXT
+    || !source.sourceSettings || source.digest !== digest(source.sourceSettings)) return undefined
+  const settings = source.sourceSettings
+  try {
+    sessionCapabilitySettings(settings)
+    if (!requiresCapabilityInventory(settings) || !Number.isSafeInteger(settings.previewTokens)
+      || settings.previewTokens < 1) return undefined
+  } catch { return undefined }
+  return source
+}
+
 /** Recognize capability-owned presentation for bounded offline context accounting. */
 export function readCapabilityContextMessage(message, sessionId) {
   const source = message?.source
   if (source?.kind !== PTC_MESSAGE_SOURCE_KIND
-    || !['capability-plan', 'capability-navigation', 'capability-descriptions', 'capability-contracts'].includes(source.form)
+    || !['capability-plan', 'capability-navigation', 'capability-descriptions', 'capability-contracts', SUSPENDED_FORM].includes(source.form)
     || message.content?.length !== 1 || message.content[0]?.type !== 'text'
     || typeof message.content[0].text !== 'string' || !message.content[0].text) return undefined
   if (source.form === CAPABILITY_PLAN_FORM) {
@@ -293,6 +308,7 @@ export function readCapabilityContextMessage(message, sessionId) {
   }
   if (source.form === 'capability-contracts'
     && !readContractUpdate(message, source.snapshot?.planDigest, sessionId)) return undefined
+  if (source.form === SUSPENDED_FORM && !readInventorySuspension(message, sessionId)) return undefined
   if (source.form === 'capability-descriptions' && (!Array.isArray(source.entries)
     || source.entries.length === 0 || source.entries.some(id => typeof id !== 'string' || !id)
     || new Set(source.entries).size !== source.entries.length)) return undefined
@@ -547,15 +563,22 @@ function readContractUpdate(message, planDigest, sessionId) {
  * that store belongs to the user-bindings owner: the capability read reports what
  * the global catalog supplies without owning or duplicating it.
  */
-export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, store, sessionHistoryForAgent, readUserBindings, appendRecord: hostAppendRecord }) {
+export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, store, sessionHistoryForAgent, readUserBindings,
+  programToolInventoryAvailable = () => true, appendRecord: hostAppendRecord }) {
+  const requireProgramToolInventory = (agent, admission) => {
+    if (!programToolInventoryAvailable(agent, admission)) {
+      throw new Error('ptc-plus: the selected DSH PTC registry does not expose program tool definitions; enable the PTC Plus registry adapter')
+    }
+  }
   let currentConfig = config
   const sessions = new Map()
+  const inventoryWarnings = new WeakSet()
+  const suspendedPlanSettings = new WeakMap()
   const histories = new WeakMap()
   // The host's own writer for a record outside the model-visible surface. Every supported
   // release publishes it, so a session states a decision when it is made: durable at once,
   // visible to the next composition, and absent from the surface the model reads.
-  const appendRecord = typeof hostAppendRecord === 'function' ? hostAppendRecord
-    : typeof dshSession.appendPluginRecord === 'function' ? dshSession.appendPluginRecord : undefined
+  const appendRecord = typeof hostAppendRecord === 'function' ? hostAppendRecord : appendSessionPluginRecord
   // The committed log, read through the surface the selected Host publishes: an
   // array-backed fixture states `events`, a Host Session states `snapshotEvents()`.
   const sessionEvents = session => Array.isArray(session?.events) ? session.events
@@ -590,6 +613,17 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       if (message?.source?.kind === PTC_MESSAGE_SOURCE_KIND && message.source.form === CAPABILITY_PLAN_FORM && message.source.sessionId === id) latest = message
     }
     return latest
+  }
+
+  function lastAcceptedCapabilityDelivery(history, id) {
+    for (let index = history.length - 1; index >= 0; index -= 1) {
+      const event = history[index]
+      if (event.type !== 'user/message') continue
+      if (readRuntimeAvailability(event.data) === 'disabled') return undefined
+      const source = event.data?.source
+      if (source?.kind === PTC_MESSAGE_SOURCE_KIND && source.sessionId === id
+        && (source.form === CAPABILITY_PLAN_FORM || readInventorySuspension(event.data, id))) return event.data
+    }
   }
   const operations = new WeakMap()
   const completions = new WeakMap()
@@ -656,11 +690,12 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
     return [...skills.values()]
   }
 
-  async function qualifyCapabilities(agent, state, signal = agent.signal) {
+  async function qualifyCapabilities(agent, state, signal = agent.signal, admission) {
     if (requiresCapabilityInventory(state.snapshot.settings)) {
       const skills = { retained: state.provedSkills ?? recordedSkills(agent, state) }
       const capabilities = await inventory(agent, state.hostSections, state.snapshot.settings, signal, undefined, state.snapshot.plan.enabled
-        ? new Set(state.snapshot.plan.entries.filter(entry => entry.selection !== 'closed').map(entry => entry.id)) : undefined, skills)
+        ? new Set(state.snapshot.plan.entries.filter(entry => entry.selection !== 'closed').map(entry => entry.id)) : undefined, skills,
+        admission === undefined ? undefined : { admission })
       signal?.throwIfAborted()
       state.liveCapabilities = new Map(capabilities.map(item => [item.id, item]))
       state.skillInventoryComplete = skills.complete
@@ -674,8 +709,9 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
   /**
    * Declare the capabilities of one supply view.
    *
-   * `access` names the view when it is not the agent's own: `schemas` is the tool
-   * registry projection and `skills` an already-observed Skill catalogue. Both are
+   * `access` names the view when it is not the agent's own: `admission` identifies
+   * the accepted Host binding view, `schemas` is an observed registry projection
+   * and `skills` an already-observed Skill catalogue. These are
    * what a view answers, so the caller that observed them decides which view this
    * declaration describes; passing them keeps one declaration path for every view
    * instead of a second inventory that could disagree with this one.
@@ -686,8 +722,9 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
    * capability recorded from a model-facing definition would promise `unknown`.
    */
   async function inventory(agent, sections = [], settings, signal, presentation, frozenIds, skillObservation, access) {
+    requireProgramToolInventory(agent, access?.admission)
     if (settings) settings = effectiveCapabilitySettings(settings)
-    const schemas = (access?.schemas ?? toolSchemasForAgent(agent)).filter(schema => !TRANSPORTS.has(schema.name)
+    const schemas = (access?.schemas ?? toolSchemasForAgent(agent, access?.admission)).filter(schema => !TRANSPORTS.has(schema.name)
       && (access?.admitted === undefined || access.admitted.has(schema.name)))
     const capabilities = schemas.map(schema => toolCapability(schema, sections))
     const declaredServers = new Set([...resourceServers(sections),
@@ -863,10 +900,15 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
    * ahead of one — and the session log is still the record it reads, so the agent is what names
    * the session here rather than the composition state.
    */
-  function decisionsFor(agent) {
-    return decisionsOf(stateFor(agent), agent?.session)
+  function decisionsFor(agent, admission) {
+    if (!programToolInventoryAvailable(agent, admission)) return NO_DECISIONS
+    return decisionsOf(stateFor(agent, admission), agent?.session)
   }
-  function stateFor(agent) { return sessions.get(String(agent?.session?.id ?? agent?.id)) }
+  function stateFor(agent, admission) {
+    const state = sessions.get(String(agent?.session?.id ?? agent?.id))
+    return state && (!requiresCapabilityInventory(state.snapshot.settings) || programToolInventoryAvailable(agent, admission))
+      ? state : undefined
+  }
   function planCommitted(agent, message) {
     return message !== undefined && (sessionEvents(agent.session).some(event =>
       event.type === 'user/message' && event.data?.id === message.id)
@@ -1031,8 +1073,8 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
     return state
   }
 
-  function validateSupply(agent, name, args) {
-    const state = stateFor(agent)
+  function validateSupply(agent, name, args, admission) {
+    const state = stateFor(agent, admission)
     if (!state?.snapshot.plan.enabled || TRANSPORTS.has(name)) return
     if (!memberSupplied(state, name)) throw new ToolNotFoundError(name)
     if (name === 'skill' && typeof args?.name === 'string' && !supplied(state, `skills.${args.name}`)) {
@@ -1115,14 +1157,35 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
     }
     state.session = agent.session
     sessions.set(String(agent.session.id ?? agent.id), state)
+    suspendedPlanSettings.delete(agent)
     return state
   }
 
+  async function suspendInventoryPlan(agent, settings, sourceSettings) {
+    if (!inventoryWarnings.has(agent)) {
+      inventoryWarnings.add(agent)
+      ctx.logger?.warn?.('ptc-plus: this session’s capability plan requires the PTC Plus registry adapter; continuing with the Host tool SDK')
+    }
+    const projection = skillProjections.get(agent)
+    skillProjections.delete(agent)
+    await projection?.scope.dispose()
+    const id = String(agent.session.id ?? agent.id)
+    const previous = suspendedPlanSettings.get(agent)
+    const source = sourceSettings ?? settings
+    const revision = digest(source)
+    const message = previous?.message.source.digest === revision ? previous.message
+      : createUserMessage({ source: { kind: PTC_MESSAGE_SOURCE_KIND, form: SUSPENDED_FORM, sessionId: id,
+        digest: revision, sourceSettings: source }, content: [{ type: 'text', text: SUSPENDED_TEXT }] })
+    suspendedPlanSettings.set(agent, { settings, sourceSettings: source, message })
+  }
+
   async function previewPolicy(agent) {
-    const state = stateFor(agent)
-    const settings = state && effectiveCapabilitySettings(state.snapshot.settings)
-    if (!(settings?.policy ? settings.previewEnabled : state?.snapshot.plan.enabled)) return undefined
-    const cap = state.snapshot.settings.previewTokens
+    const state = sessions.get(String(agent?.session?.id ?? agent?.id))
+    const selected = suspendedPlanSettings.get(agent)?.settings ?? state?.snapshot.settings
+    if (selected === undefined) return undefined
+    const settings = effectiveCapabilitySettings(selected)
+    if (!(settings.policy ? settings.previewEnabled : settings.enabled)) return undefined
+    const cap = settings.previewTokens
     if (!previewPolicies.has(cap)) {
       // Cordis core events are context infrastructure, not an isolatable service.
       // A separate context owns only the policy listeners; optional services
@@ -1160,7 +1223,7 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
    * a composition that has none to offer keeps the admission it already observed,
    * because a caller with no observation is not asking the Host to declare more.
    */
-  async function prepare(agent, sections, force = false, signal = agent?.signal, delivered = undefined) {
+  async function prepare(agent, sections, force = false, signal = agent?.signal, delivered = undefined, admission) {
     signal?.throwIfAborted()
     if (agent?.session === undefined) {
       if (!effectiveCapabilitySettings(capabilityConfiguration(currentConfig)).enabled) return undefined
@@ -1171,10 +1234,27 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
     const statement = capabilitySelectionOf(history, id)
     const sessionOverrides = sessionOverridesOf(statement)
     const current = sessions.get(id)
+    const lastDelivery = lastAcceptedCapabilityDelivery(history, id)
+    const suspension = readInventorySuspension(lastDelivery, id)
+    const resume = state => {
+      if (suspension && requiresCapabilityInventory(state.snapshot.settings) && state.resumedFrom !== lastDelivery.id) {
+        state.resumedFrom = lastDelivery.id
+        state.message = planMessage(state.snapshot, id, true)
+      }
+      return state
+    }
+    const inventoryUnavailable = settings => requiresCapabilityInventory(settings) && !programToolInventoryAvailable(agent, admission)
     if (!force && current !== undefined) {
       if (sections !== undefined) current.hostSections = sections
       if (delivered !== undefined) current.hostTools = delivered
-      if (sameChoices(sessionOverrides, current.snapshot.sessionOverrides)) return qualifyCapabilities(agent, current, signal)
+      if (sameChoices(sessionOverrides, current.snapshot.sessionOverrides)) {
+        if (inventoryUnavailable(current.snapshot.settings)) {
+          return suspendInventoryPlan(agent, current.snapshot.settings, current.snapshot.sourceSettings)
+        }
+        const qualified = await qualifyCapabilities(agent, current, signal, admission)
+        suspendedPlanSettings.delete(agent)
+        return resume(qualified)
+      }
     }
     // A composition that is rebuilt for a record keeps the Host sections it already
     // observed: a caller that has none to offer is not asking the Host to declare
@@ -1204,11 +1284,12 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
               return acceptState(agent, state, true, signal)
             }
             if (sameChoices(sessionOverrides, snapshot.sessionOverrides)) {
+              if (inventoryUnavailable(snapshot.settings)) return suspendInventoryPlan(agent, snapshot.settings, snapshot.sourceSettings)
               const restored = { snapshot, message: snapshot.settings.contextEnabled !== undefined || snapshot.plan.enabled || snapshot.settings.policy && (snapshot.settings.statistics?.enabled || snapshot.settings.recoveryEnabled || snapshot.settings.previewEnabled) || recorded.source.refresh ? recorded : undefined, hostSections, ...(hostTools === undefined ? {} : { hostTools }), expanded: new Set(), used: new Map() }
-              await qualifyCapabilities(agent, restored, signal)
+              await qualifyCapabilities(agent, restored, signal, admission)
               signal?.throwIfAborted()
               restoreEvidence(agent, restored)
-              return acceptState(agent, restored, false, signal)
+              return acceptState(agent, resume(restored), false, signal)
             }
             preceding = snapshot
           }
@@ -1217,9 +1298,9 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       const historical = !force && !sessionEvents(agent.session).some(event => event.type === 'user/message'
         && readRuntimeAvailability(event.data) === 'disabled') && sessionEvents(agent.session).some(event =>
         event.type === 'assistant/message' || event.type === 'tool/result')
-      let sourceSettings = preceding === undefined
-        ? { ...capabilityConfiguration(currentConfig), ...(historical ? { enabled: false, ...(currentConfig.capabilityPolicy ? { recoveryEnabled: false, previewEnabled: false, statistics: { ...capabilityConfiguration(currentConfig).statistics, enabled: false } } : {}) } : {}) }
-        : preceding.sourceSettings ?? preceding.settings
+      let sourceSettings = preceding?.sourceSettings ?? preceding?.settings
+        ?? (!force ? suspension?.sourceSettings ?? suspendedPlanSettings.get(agent)?.sourceSettings : undefined)
+        ?? { ...capabilityConfiguration(currentConfig), ...(historical ? { enabled: false, ...(currentConfig.capabilityPolicy ? { recoveryEnabled: false, previewEnabled: false, statistics: { ...capabilityConfiguration(currentConfig).statistics, enabled: false } } : {}) } : {}) }
       // A record can state one dimension where a saved decision states a whole
       // selection. The policy vocabulary can hold either, and it is derived from the
       // same saved document, so the composition upgrades to it here rather than
@@ -1230,13 +1311,15 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
           savedConfiguration(sourceSettings), { allowInvalidStatistics: true }))
       }
       const settings = sessionCapabilitySettings(sourceSettings, sessionOverrides)
+      if (inventoryUnavailable(settings)) return suspendInventoryPlan(agent, settings, sourceSettings)
       // The admission restricts this composition to the definitions the step delivers, and it
       // is applied to this environment's own contract view: the step publishes model-facing
       // schemas, which carry no output schema, so reading them as the contracts would record
       // a capability whose call promises `unknown`.
       const capabilities = requiresCapabilityInventory(settings)
         ? await inventory(agent, hostSections, settings, signal, undefined, undefined, undefined,
-          hostTools === undefined ? undefined : { admitted: new Set(hostTools.map(schema => schema.name)) })
+          admission !== undefined ? { admission }
+            : hostTools === undefined ? undefined : { admitted: new Set(hostTools.map(schema => schema.name)) })
         : []
       const effective = effectiveCapabilitySettings(settings)
       const coverage = (effective.policy ? effective.enabled && effective.policy.allocation.statistics : effective.statistics?.enabled === true) ? await store?.coverage(agent, capabilities, settings.statistics) : undefined
@@ -1261,7 +1344,7 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       // A composition that replaces one already delivered says so, whether the
       // replacement came from an explicit refresh or from a record the delivered
       // plan no longer matches.
-      const message = planMessage(snapshot, id, (force || preceding !== undefined) && initialized)
+      const message = planMessage(snapshot, id, (force || preceding !== undefined || suspension !== undefined) && initialized)
       agent.signal?.throwIfAborted?.()
       signal?.throwIfAborted()
       // Initialized sessions commit a refresh and its notification atomically.
@@ -1270,15 +1353,15 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
         hostSections, ...(hostTools === undefined ? {} : { hostTools }), expanded: new Set(), used: new Map(),
         ...(requiresCapabilityInventory(settings) ? { liveCapabilities: new Map(capabilities.map(item => [item.id, item])) } : {}) }
       restoreEvidence(agent, state)
-      return acceptState(agent, state, force, signal)
+      return acceptState(agent, resume(state), force, signal)
     })()
     operations.set(agent, task)
     try { return await task } finally { if (operations.get(agent) === task) operations.delete(agent) }
   }
 
-  function visibleSchemas(agent, schemas) {
-    const state = stateFor(agent)
-    const decisions = decisionsFor(agent)
+  function visibleSchemas(agent, schemas, admission) {
+    const state = stateFor(agent, admission)
+    const decisions = decisionsFor(agent, admission)
     const declared = schemas.filter(schema => !recordClosesMember(decisions, schema.name))
     if (!state?.snapshot.plan.enabled) return declared
     return declared.filter(schema => memberSupplied(state, schema.name))
@@ -1302,6 +1385,7 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
    * it contributes that scope's sections without preparing or delivering anything.
    */
   async function hostSupply({ agent, cwd }, signal) {
+    requireProgramToolInventory(agent)
     const scope = agent === undefined ? {} : { agent, scope: agent }
     // One failure mode: a source that cannot be read fails this read. Partial rows
     // would be a screen that silently misses what exists, which no wording repairs.
@@ -1659,6 +1743,7 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       if (agent === undefined) throw new TypeError('ptc-plus: a capability refresh needs an agent')
       if (typeof agent.runMaintenance !== 'function') throw new Error('ptc-plus: capability refresh requires the public agent maintenance boundary')
       return agent.runMaintenance(async maintenanceSignal => {
+        requireProgramToolInventory(agent)
         // The Host's declaration is observed first: a refresh composes from it, so a
         // composition that had to guess it would compose from less than the Host says.
         const assembly = await ctx.systemPrompt.assemble({ agent, scope: agent, signal: maintenanceSignal })
@@ -1678,6 +1763,7 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
      * or not something is running to act on it.
      */
     async change(agent, intent, signal, globalSettings) {
+      requireProgramToolInventory(agent)
       const dimension = intent.dimension
       const selections = dimension === 'availability' ? ['enabled', 'closed', 'automatic', 'inherit']
         : dimension === 'disclosure' ? [...CAPABILITY_DISCLOSURES, 'automatic', 'inherit']
@@ -1764,9 +1850,10 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
      * are the argument of the three resource operations, so a row that states no delivered
      * operation is no row of this step and the directory lists no server for it.
      */
-    projectSections(agent, sections, delivered = undefined) {
-      const state = stateFor(agent)
-      const decisions = decisionsFor(agent)
+    projectSections(agent, sections, delivered = undefined, admission) {
+      if (!programToolInventoryAvailable(agent, admission)) return sections
+      const state = stateFor(agent, admission)
+      const decisions = decisionsFor(agent, admission)
       const admitted = delivered === undefined ? undefined : new Set(delivered.map(schema => schema.name))
       // The guidance attached to a capability the session closed goes with the capability,
       // whether or not a composition states the rest of the environment. Dependency
@@ -1818,17 +1905,15 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
      * does not deliver, which the program then cannot call. Absent an observation, the
      * registry view is the only evidence there is.
      *
-     * The edit transport is read from the registry either way: it is this plugin's own
-     * installed tool and stays declared in every managed render, including the step on
-     * which it was installed — an admission resolved before that install cannot state it.
+     * A root registry's step supplies exact definitions, including the editor. Earlier
+     * admissions restrict the registry view by name and preserve the installed editor.
      */
-    sdk(agent, nativeSdk, delivered = undefined) {
-      const state = stateFor(agent)
-      const decisions = decisionsFor(agent)
-      const candidates = toolSchemasForAgent(agent)
-      // The admission is a restriction of this view of the registry, so one registry read
-      // answers both: which definitions exist, and which of them this step delivers.
-      const admitted = delivered === undefined ? undefined : new Set(delivered.map(schema => schema.name))
+    sdk(agent, nativeSdk, delivered = undefined, admission) {
+      if (!programToolInventoryAvailable(agent, admission)) return nativeSdk
+      const state = stateFor(agent, admission)
+      const decisions = decisionsFor(agent, admission)
+      const candidates = toolSchemasForAgent(agent, admission)
+      const admitted = admission !== undefined || delivered === undefined ? undefined : new Set(delivered.map(schema => schema.name))
       const reached = admitted === undefined ? candidates : candidates.filter(schema => admitted.has(schema.name))
       const declared = reached.filter(schema => !recordClosesMember(decisions, schema.name))
       const unchanged = declared.length === reached.length
@@ -1846,9 +1931,9 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       if (unchanged && host.length === members.length) return nativeSdk
       return renderManagedSdk(candidates, host)
     },
-    projectMembers(agent, members) {
-      const state = stateFor(agent)
-      const decisions = decisionsFor(agent)
+    projectMembers(agent, members, admission) {
+      const state = stateFor(agent, admission)
+      const decisions = decisionsFor(agent, admission)
       const declared = members.filter(name => !recordClosesMember(decisions, name))
       if (!state?.snapshot.plan.enabled) return declared
       return declared.filter(name => memberSupplied(state, name))
@@ -1876,12 +1961,12 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
      * A row only ever loses a path here. Absence of evidence is not an addition: an operation
      * the plan never froze is not one this composition stated, so no row starts stating it.
      */
-    metadata(agent, delivered = undefined) {
-      const state = stateFor(agent)
+    metadata(agent, delivered = undefined, admission) {
+      const state = stateFor(agent, admission)
       if (!state?.snapshot.plan.enabled) return []
       const policyLayer = Boolean(effectiveCapabilitySettings(state.snapshot.settings)?.policy)
       const admitted = delivered === undefined ? undefined : new Set(delivered.map(schema => schema.name))
-      const paths = sharedPaths(state, admitted, decisionsFor(agent))
+      const paths = sharedPaths(state, admitted, decisionsFor(agent, admission))
       const capabilities = declaredCapabilities(state)
       return ['skill', 'resource'].map(category => ({ namespace: category === 'skill' ? 'skills' : 'mcp',
         members: [...capabilities.values()].filter(item => item.category === category && supplied(state, item.id))
@@ -1897,14 +1982,14 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
             ...(item.nativeInvocation === undefined ? {} : { nativeInvocation: item.nativeInvocation }),
             completeness: 'complete', effect: 'unknown', replay: 'recorded-value' })) }))
     },
-    adaptFunction(agent, name, original) {
+    adaptFunction(agent, name, original, admission) {
       return (...args) => {
-        validateSupply(agent, name, args[0])
+        validateSupply(agent, name, args[0], admission)
         return original(...args)
       }
     },
-    explored(agent, result) {
-      const state = stateFor(agent)
+    explored(agent, result, admission) {
+      const state = stateFor(agent, admission)
       for (const item of result?.matches ?? result?.symbols ?? []) {
         const id = item.symbol ?? `${item.namespace}.${item.name}`
         if (liveCapability(state, id) === undefined || !supplied(state, id)) continue
@@ -1912,20 +1997,42 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
         state?.pendingExpanded?.add(id)
       }
     },
-    async preStep(payload, next) {
+    async preStep(payload, next, admission) {
       if (payload.signal?.aborted) return next()
       // Preparation precedes the host's explicit Skill loading, using the same
       // public composition entry that owns PTC/native selection and MCP sections.
-      if (ctx.systemPrompt?.assemble) {
+      if (admission === undefined && ctx.systemPrompt?.assemble) {
         await ctx.systemPrompt.assemble({ agent: payload.agent, scope: payload.agent, signal: payload.signal })
       }
-      const prepared = stateFor(payload.agent)
-      if (prepared) await qualifyCapabilities(payload.agent, prepared, payload.signal)
+      const prepared = stateFor(payload.agent, admission)
+      if (prepared) await qualifyCapabilities(payload.agent, prepared, payload.signal, admission)
       const decision = await next()
       if (decision.kind !== 'enter' || payload.signal?.aborted) return decision
-      await observeHistory(payload.agent, payload.signal)
-      const state = stateFor(payload.agent)
-      if (decision.kind !== 'enter' || !state || payload.signal?.aborted) return decision
+      const history = await observeHistory(payload.agent, payload.signal)
+      const state = stateFor(payload.agent, admission)
+      if (payload.signal?.aborted) return decision
+      if (!state) {
+        if (programToolInventoryAvailable(payload.agent, admission)) return decision
+        const message = suspendedPlanSettings.get(payload.agent)?.message
+        if (message === undefined) return decision
+        const id = String(payload.agent.session.id ?? payload.agent.id)
+        const accepted = readInventorySuspension(lastAcceptedCapabilityDelivery(history, id), id)
+        const delivered = decision.messages.some(item => readInventorySuspension(item, id)?.digest === message.source.digest)
+        if (delivered) return decision
+        // The log restores selected settings. The ordered request can still show
+        // obsolete instructions after a replacement removes their withdrawal.
+        if (accepted?.digest === message.source.digest) {
+          const visible = [...(payload.agent.session.deriveMessages?.() ?? []), ...decision.messages]
+          const latest = visible.findLast(item => {
+            const fact = readCapabilityContextMessage(item, id)
+            return fact !== undefined && (fact.form !== CAPABILITY_PLAN_FORM || fact.enabled)
+          })
+          if (latest === undefined || readInventorySuspension(latest, id) !== undefined) return decision
+          return { ...decision, messages: [...decision.messages,
+            createUserMessage({ source: message.source, content: message.content })] }
+        }
+        return { ...decision, messages: [...decision.messages, message] }
+      }
       await statisticsOperation(() => store?.available(payload.agent, statisticsSnapshot(state)))
       restoreEvidence(payload.agent, state)
       const visible = payload.agent.session.deriveMessages?.() ?? []
@@ -1987,7 +2094,8 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
         let body = ''
         const restored = []
         const dependencies = new Set()
-        const currentSchemas = new Map(toolSchemasForAgent(payload.agent).map(schema => [`tools.${schema.name}`, digest(schema)]))
+        const currentSchemas = new Map(toolSchemasForAgent(payload.agent, admission)
+          .map(schema => [`tools.${schema.name}`, digest(schema)]))
         for (const id of (state.snapshot.settings.policy && !effectiveCapabilitySettings(state.snapshot.settings).recoveryEnabled ? [] : [...state.used.keys()].reverse())) {
           const capability = state.liveCapabilities.get(id)
           if (!capability || capability.category === 'skill' || !state.expanded.has(id) || expandedVisible.has(id) || !supplied(state, id)) continue
@@ -2020,11 +2128,11 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
     },
     admitted(exec) {
       // Host tokens correlate immutable call identity through mutable wrappers.
-      const state = stateFor(exec.agent)
+      const state = stateFor(exec.agent, hostExecutionProgramAdmission(ctx.tools, exec))
       if (exec.token && (state && requiresCapabilityInventory(state.snapshot.settings))) admitted.set(exec.token, statisticsSnapshot(state))
     },
     dispatched(exec, result) {
-      const state = stateFor(exec.agent)
+      const state = stateFor(exec.agent, hostExecutionProgramAdmission(ctx.tools, exec))
       const observation = exec.token && admitted.get(exec.token)
       if (!observation || !state || !observation.plan.entries.some(entry => entry.id === `tools.${exec.name}`)
         || result?.error?.info?.code === 'ABORTED_BEFORE_DISPATCH' || result?.error?.info?.code === 'UNKNOWN_TOOL') return
@@ -2042,10 +2150,10 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
         void statisticsOperation(() => store?.used(exec.agent, observation, `mcp.${exec.arguments.server}`, 'resource-access', 'complete'))
       }
     },
-    toolMetadata(agent, metadata, schemas = toolSchemasForAgent(agent)) {
-      const state = stateFor(agent)
+    toolMetadata(agent, metadata, schemas, admission) {
+      const state = stateFor(agent, admission)
       if (!state || !requiresCapabilityInventory(state.snapshot.settings)) return metadata
-      const capabilities = new Map(schemas.map(schema => {
+      const capabilities = new Map((schemas ?? toolSchemasForAgent(agent, admission)).map(schema => {
         const item = toolCapability(schema, state.hostSections)
         return [item.id, item]
       }))
@@ -2055,7 +2163,7 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       }) }))
     },
     complete(exec, result) {
-      const state = stateFor(exec.agent)
+      const state = stateFor(exec.agent, hostExecutionProgramAdmission(ctx.tools, exec.exec ?? exec))
       if (!state || !requiresCapabilityInventory(state.snapshot.settings)) return result
       if (!completions.has(exec)) {
         completions.set(exec, { schema: 'ptc-capability-evidence/v1', planDigest: digest(state.snapshot),
@@ -2190,6 +2298,7 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     },
     async disposeAgent(agent) {
+      suspendedPlanSettings.delete(agent)
       const projection = skillProjections.get(agent)
       skillProjections.delete(agent)
       await projection?.scope.dispose()

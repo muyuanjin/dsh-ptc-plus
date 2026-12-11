@@ -28,7 +28,10 @@ const HOST_PACKAGES = [
   '@deepseek-ai/dsh-typert-registry',
   '@deepseek-ai/dsh-util-values',
 ]
-const OPTIONAL_FIXTURE_PACKAGES = ['@deepseek-ai/dsh-session-data']
+const OPTIONAL_FIXTURE_PACKAGES = [
+  '@deepseek-ai/dsh-session-data', '@deepseek-ai/dsh-session-data-persisted',
+  '@deepseek-ai/dsh-agent-preset-registry',
+]
 const PROFILE_HOST_PACKAGES = [
   '@deepseek-ai/dsh-fs-local',
   '@deepseek-ai/dsh-working-directory',
@@ -146,6 +149,7 @@ async function verifyConsumer(consumer, label, host) {
   const { ToolRuntime } = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-tools')).href)
   if (!lifecycleOnly && typeof ToolRuntime?.prototype.setRoot === 'function') {
     selectedScripts.push(['dsh-execution-seam-smoke.mjs', '--registry-adapter'])
+    selectedScripts.push(['dsh-execution-seam-smoke.mjs', '--automatic-preset'])
   }
   for (const [script, ...args] of selectedScripts) {
     const result = spawnSync(process.execPath, [join(ROOT, 'scripts', script), 'dsh-ptc-plus', ...args], {

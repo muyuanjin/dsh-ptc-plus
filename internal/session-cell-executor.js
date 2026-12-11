@@ -599,6 +599,7 @@ export class SessionCellExecutor {
         userBindingFailures,
         userBindingSnapshot: userBindings,
         worker,
+        bindingController: new AbortController(),
         settled: false,
       }
       active.resolve = (result, terminate = false) => kernel.settleCell(active, result, terminate)
@@ -1089,7 +1090,7 @@ export class SessionCellExecutor {
   async invokeBinding(message) {
     const kernel = this.kernel
     const active = kernel.active
-    if (active?.worker !== kernel.client.worker || active?.id !== message.runId) {
+    if (active?.settled || active?.worker !== kernel.client.worker || active?.id !== message.runId) {
       kernel.client.postIfAlive({ type: 'reply', runId: message.runId, id: message.id, ok: false, error: 'PTC execution lease expired' })
       return
     }
@@ -1130,10 +1131,11 @@ export class SessionCellExecutor {
     try {
       // Restore the initiator boundary lost across the worker callback.
       const agent = active.request.executionToken?.agent
-      const invoke = () => binding(args)
+      const invoke = () => binding(args, active.bindingController.signal)
       const value = kernel.withInitiator === undefined || agent === undefined
         ? await invoke()
         : await kernel.withInitiator(agent, invoke)
+      if (active.settled) return
       const valueWire = encodeValueAtBoundary(value, active.valueLimits, 'result')
       if (call !== undefined) {
         call.ok = true
@@ -1144,6 +1146,7 @@ export class SessionCellExecutor {
         kernel.client.post({ type: 'reply', runId: message.runId, id: message.id, ok: true, value: valueWire })
       }
     } catch (error) {
+      if (active.settled) return
       const cause = hostCause(error)
       if (call !== undefined) {
         call.ok = false

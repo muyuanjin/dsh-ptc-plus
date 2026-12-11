@@ -37,9 +37,9 @@ dsh plugin --profile <profile> add dsh-ptc-plus
 
 Replace `<profile>` with your profile name, restart DSH, and select **PTC mode** in the session. Continuous computation, call tolerance, and global bindings are on by default. To upgrade, run `dsh plugin --profile <profile> add dsh-ptc-plus@latest` and restart that Host; see the [installation guide](docs/installation.md) for other installation methods, Desktop, the local development launcher, and troubleshooting.
 
-The plugin declares the DSH compatibility range `>=0.2.1-0 <0.2.3` for the Host's version preflight; public capability checks and packed tests verify integration within that range.
+The plugin declares the DSH compatibility range `>=0.2.1-0 <0.2.4 || >=0.3.0-alpha.1 <0.3.1` for the Host's version preflight; public capability checks and packed tests verify integration within that range.
 
-Local PTC execution has been verified with the packed plugin on the official DSH `0.2.2-rc.5` and `0.2.3-alpha.4` distributions. On DSH with scoped root registries, the default PTC mode supports continuous execution, code editing, and calls to Host program tools. With the stock registry, pass `{}` explicitly to tools that accept empty input. Capability search, capability rules, empty-argument inference, misplaced native-call repair and the Cordis companion require the [PTC Plus registry adapter](docs/installation.md#scoped-ptc-tool-registry) in the relevant preset.
+Local PTC execution has been verified with the packed plugin on official DSH `0.2.2-rc.5`, `0.2.3-alpha.4` and `0.3.0-alpha.1`. After upgrading the plugin and restarting DSH, native PTC registry declarations in official presets automatically use the PTC Plus adapter. Capability discovery, capability rules, empty-argument inference, misplaced native-call repair and the Cordis companion follow their corresponding settings. DSH retains the saved preset configuration. See the [installation guide](docs/installation.md#scoped-ptc-tool-registry) for custom registries.
 
 When DSH exits or restarts through its built-in updater, the plugin releases computation resources without scanning historical sessions. Unloading the plugin while DSH continues running still persists session handback notices; recovery after restart uses the session records.
 

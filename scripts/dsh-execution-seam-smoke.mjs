@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { executeHostTool, hostSessionFixture, hostToolStep, ptcPresentation } from './dsh-host-contract.mjs'
@@ -27,6 +26,8 @@ async function main() {
   const consumer = process.cwd()
   const pluginSpecifier = process.argv[2] ?? 'dsh-ptc-plus'
   const registryAdapter = process.argv.includes('--registry-adapter')
+  const automaticPreset = process.argv.includes('--automatic-preset')
+  const managedRegistry = registryAdapter || automaticPreset
   const require = createRequire(join(consumer, 'noop.cjs'))
   const load = name => import(pathToFileURL(require.resolve(name)).href)
   const { Context } = await load('@deepseek-ai/cordis')
@@ -34,7 +35,7 @@ async function main() {
   const { loadOverlayPatches, composeEntries, mountRootInclude } = await load('@deepseek-ai/dsh-app-boot')
   const { ToolRuntime, defineTool } = await load('@deepseek-ai/dsh-tools')
   const { SystemPrompt } = await load('@deepseek-ai/dsh-system-prompt')
-  const { SessionStore, prepare } = await hostSessionFixture(load)
+  const { SessionStore, prepare, dataServices } = await hostSessionFixture(load)
   const { SessionQueryEngine } = await load('@deepseek-ai/dsh-session-query')
   const { SessionProjectionRegistry } = await load('@deepseek-ai/dsh-session-projection')
   const { agentEvents } = await load('@deepseek-ai/dsh-agent')
@@ -105,7 +106,7 @@ async function main() {
     mainRow.config.capabilityPolicy = JSON.stringify(policy)
   }
   const root = new Context()
-  const profile = await mkdtemp(join(tmpdir(), 'ptc-execution-profile-'))
+  const profile = await mkdtemp(join(consumer, 'ptc-execution-profile-'))
   // The global binding store is part of the session environment, so the proof has to
   // own it: with the feature enabled the default store resolves under DSH_HOME, and
   // an inherited maintainer store would put unmanaged local entries into every cell
@@ -114,18 +115,27 @@ async function main() {
   process.env.DSH_HOME = join(profile, 'dsh-home')
   let agentScope
   let presetScope
-  const preset = {}
+  let preset = {}
+  let presetLease
+  const presetRow = {
+    id: 'automatic-ptc-preset', name: '@deepseek-ai/dsh-agent-preset',
+    config: { id: 'automatic-ptc', plugins: [{ id: 'ptc-root', name: '@deepseek-ai/dsh-tool-registry-ptc' }] },
+  }
   try {
     root.effect(() => root.provide('agents', { list: () => [] }))
-    new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
-    new ToolRuntime(root, presentation.kind === 'registry' ? { mode: presentation.mode } : {})
-    for (const plugin of [SessionStore, SessionQueryEngine, SessionProjectionRegistry]) {
+    for (const plugin of [...dataServices, SessionStore, SessionQueryEngine, SessionProjectionRegistry]) {
       let fiber
       root.effect(() => {
         fiber = root.plugin(plugin)
         return () => fiber.dispose()
       })
       await fiber.await()
+    }
+    await root.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false }).await()
+    await root.plugin(ToolRuntime, presentation.kind === 'registry' ? { mode: presentation.mode } : {}).await()
+    if (scopedRoot) {
+      const requireHost = createRequire(require.resolve('@deepseek-ai/dsh/package.json'))
+      await root.plugin(await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-tool-registry-native')).href)).await()
     }
     // Current public tool execution resolves cwd through the official service.
     // Older frozen cohorts have no such package and retain their earlier seam.
@@ -139,6 +149,10 @@ async function main() {
         { defaultDirectory: consumer }).await()
     }
     await root.plugin(Loader, { baseUrl: pathToFileURL(consumer + '/').href }).await()
+    if (automaticPreset) {
+      await root.plugin((await load('@deepseek-ai/dsh-agent-preset-registry')).default).await()
+      rows.splice(rows.indexOf(mainRow), 0, presetRow)
+    }
     const filename = join(profile, 'cordis.json')
     await writeFile(filename, JSON.stringify(rows))
     const include = await mountRootInclude(root, filename)
@@ -168,12 +182,20 @@ async function main() {
     assert.equal(provider.language, 'typescript')
     assert.equal(provider.isolation, 'worker-thread')
     if (scopedRoot) {
-      const requireHost = createRequire(require.resolve('@deepseek-ai/dsh/package.json'))
-      const nativeRoot = await import(pathToFileURL(requireHost.resolve('@deepseek-ai/dsh-tool-registry-native')).href)
-      await root.plugin(nativeRoot).await()
-      presetScope = createScope(root, preset)
-      const ptcRoot = registryAdapter ? await load(`${pluginSpecifier}/ptc-root-adapter`) : presentationPlugin
-      await presetScope.ctx.plugin(ptcRoot).await()
+      if (automaticPreset) {
+        const declaration = profileTree.resolve(presetRow.id).fiber
+        await declaration.await()
+        presetLease = await root.get('agentPresets').acquireScope('automatic-ptc')
+        preset = presetLease.key
+        assert.equal(declaration.rawConfig.plugins[0].name, '@deepseek-ai/dsh-tool-registry-ptc')
+        assert.equal(declaration.effectiveConfig.plugins[0].name, 'dsh-ptc-plus/ptc-root-adapter')
+        assert.equal(JSON.parse(readFileSync(filename, 'utf8')).find(row => row.id === presetRow.id)
+          .config.plugins[0].name, '@deepseek-ai/dsh-tool-registry-ptc')
+      } else {
+        presetScope = createScope(root, preset)
+        const ptcRoot = registryAdapter ? await load(`${pluginSpecifier}/ptc-root-adapter`) : presentationPlugin
+        await presetScope.ctx.plugin(ptcRoot).await()
+      }
     }
     let nativeCalls = 0
     const native = defineTool({
@@ -198,10 +220,11 @@ async function main() {
     sessions.announce(session)
     const agent = { id: 'public-provider-agent', session }
     root.effect(() => {
-      agentScope = createScope(root, agent, scopedRoot ? { parent: preset } : undefined)
+      agentScope = createScope(root, agent, scopedRoot && !automaticPreset ? { parent: preset } : undefined)
       agent.ctx = agentScope.ctx
       return () => agentScope.dispose()
     })
+    if (automaticPreset) await root.get('agentPresets').mount(agentScope.ctx, 'automatic-ptc')
     const signal = new AbortController().signal
     session.append('turn/start', { turn: 1 })
     await agentEvents(root, agent).serial('agent/created', { source: 'startup', signal })
@@ -222,9 +245,9 @@ async function main() {
     assert.deepEqual(initialAssembly.tools.map(tool => tool.name), ['run_code'])
     const editorSdk = initialAssembly.sections.find(section => section.name === 'tools:sdk')?.text
     if (scopedRoot) {
-      assert.equal(editorSdk.includes('declare const capabilities:'), registryAdapter)
-      assert.equal(editorSdk.includes('execution_smoke_hidden'), !registryAdapter)
-      assert.equal(systemText.includes('Pass an explicit argument object to native tools'), !registryAdapter)
+      assert.equal(editorSdk.includes('declare const capabilities:'), managedRegistry)
+      assert.equal(editorSdk.includes('execution_smoke_hidden'), !managedRegistry)
+      assert.equal(systemText.includes('Pass an explicit argument object to native tools'), !managedRegistry)
     }
     assert.match(editorSdk, /edit_run_code: \{/)
     for (const [field, type] of [['old_string', 'string'], ['new_string', 'string'],
@@ -343,7 +366,7 @@ async function main() {
     assert.equal(nativeCalls, 1, 'invalid native arguments must not dispatch')
     for (const [id, argument, accepted] of [
       ['empty-object', '{}', true],
-      ['omitted-argument', '', !scopedRoot || registryAdapter],
+      ['omitted-argument', '', !scopedRoot || managedRegistry],
       ['explicit-undefined', 'undefined', false],
     ]) {
       const result = await invoke('run_code', id, {
@@ -354,7 +377,7 @@ async function main() {
       if (accepted) assert.deepEqual(result.value, { logs: [], result: 42 })
       else assert.match(JSON.stringify(result), /lossless JSON/u)
     }
-    assert.equal(emptyCalls, scopedRoot && !registryAdapter ? 1 : 2)
+    assert.equal(emptyCalls, scopedRoot && !managedRegistry ? 1 : 2)
     const { assembly: finalAssembly } = await assemble()
     assert.equal(stablePrompt(finalAssembly), stablePrompt(initialAssembly))
     const rejected = await invoke('run_code', 'schema-rejection', { code: 1, description: 'Invalid code type' })
@@ -364,7 +387,7 @@ async function main() {
     assert.deepEqual(finalAssembly.tools.find(tool => tool.name === 'run_code').parameters, runParameters)
     assert.equal(root.get('tools').get(native.name), native)
     if (scopedRoot) assert.equal(root.get('tools').get(native.name, agent), undefined)
-    if (registryAdapter) {
+    if (managedRegistry) {
       const managed = await invoke('run_code', 'managed-tool-inventory', {
         code: `const found = await capabilities.inspect({ symbols: ['tools.execution_smoke_echo', 'tools.execution_smoke_hidden'] });
           return [typeof tools.execution_smoke_hidden, found.symbols.map(item => item.name), found.symbols[0]?.returns]`,
@@ -372,7 +395,8 @@ async function main() {
       })
       assert.equal(managed.isError, false, JSON.stringify(managed))
       assert.deepEqual(managed.value, { logs: [], result: ['undefined', ['execution_smoke_echo'], { type: 'number' }] })
-
+    }
+    if (registryAdapter) {
       const { assembly: pinnedAssembly, toolStep: capturedStep } = await assemble()
       unregisterNative()
       const streamedToolName = async assembly => {
@@ -406,7 +430,9 @@ async function main() {
         }
         return offered.get(definition)
       }
-      presetScope.ctx.effect(() => presetScope.ctx.get('tools').setEnvironments({
+      const tools = presetScope.ctx.get('tools')
+      const placementKey = typeof tools.setHosts === 'function' ? 'host' : 'environment'
+      presetScope.ctx.effect(() => (tools.setHosts ?? tools.setEnvironments).call(tools, {
         include(roots) {
           includedRoots = roots
           return () => { includedRoots = undefined }
@@ -416,7 +442,7 @@ async function main() {
       }))
       const offeredRun = root.get('tools').get('run_code', agent)
       assert.ok(offeredRun.origin)
-      assert.equal(offeredRun.environment, 'bound')
+      assert.equal(offeredRun[placementKey], 'bound')
       const target = await invoke('run_code', 'shadow-edit-target', {
         code: 'let shadowValue = 41; return shadowValue',
         description: 'Initialize the editable value before changing roots',
@@ -437,9 +463,9 @@ async function main() {
         }
         if (exec.parent !== undefined && exec.rootCallId === 'shadow-root-during-edit' && exec.name === 'run_code') {
           assert.equal(exec.parent.token, enclosingExecution.token)
-          assert.equal(Object.hasOwn(exec.parent, 'environment'), true)
-          assert.equal(exec.parent.environment, enclosingExecution.environment)
-          assert.equal(exec.environment, enclosingExecution.environment)
+          assert.equal(Object.hasOwn(exec.parent, placementKey), true)
+          assert.equal(exec.parent[placementKey], enclosingExecution[placementKey])
+          assert.equal(exec[placementKey], enclosingExecution[placementKey])
           assert.equal(exec.definition, enclosingExecution.definition)
           sawDerivedExecution = true
         }
@@ -461,7 +487,7 @@ async function main() {
       })
       assert.equal(nextRoot.isError, false, JSON.stringify(nextRoot))
       assert.deepEqual(nextRoot.value, { logs: [], result: [42, 'function'] })
-    } else if (scopedRoot) {
+    } else if (scopedRoot && !automaticPreset) {
       const fallback = await invoke('run_code', 'stock-root-fallback', {
         code: 'return typeof tools.execution_smoke_hidden', description: 'Check the stock root retains its Host bindings',
       })
@@ -476,25 +502,33 @@ async function main() {
     assert.deepEqual(Object.getOwnPropertyDescriptors(state.original), state.descriptors)
     for (const record of state.originals) assert.deepEqual(Object.getOwnPropertyDescriptors(record.original), record.descriptors)
     session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
-    // Session projections are published only by the registry, and the registry
-    // answers registration differently on each line: a disposer one line, an
-    // awaitable handle the next. Both must leave the same units registered, so
-    // the installed registry's own checkpoint is the observable.
+    // Observe registered units through the installed Host's public snapshot API.
     const projections = root.get('sessionProjections')
-    const projectionKeys = () => Object.keys(projections.checkpoint(session))
     for (const key of ['ptcPlusSessionLog', 'ptcPlusRepl', 'ptcPlusBindingDraft']) {
-      assert.ok(projectionKeys().includes(key),
-        `the ${key} projection must register on the installed registry (registered: ${projectionKeys().join(', ') || 'none'})`)
+      const registered = typeof session.readonlyView?.().getState === 'function'
+        ? session.readonlyView().getState(key)?.meta.registered
+        : Object.hasOwn(projections.checkpoint(session), key)
+      assert.equal(registered, true, `the ${key} projection must register on the installed registry`)
     }
     await agentScope.dispose()
+    await presetLease?.[Symbol.asyncDispose]()
+    presetLease = undefined
     await profileTree.resolve('ptc-plus').update({ disabled: true })
     await root.loader.await()
+    if (automaticPreset) {
+      assert.equal(profileTree.resolve(presetRow.id).fiber.effectiveConfig.plugins[0].name,
+        '@deepseek-ai/dsh-tool-registry-ptc')
+    }
     assert.equal(root.get(seamService).executionInstructions, 'provider program guidance')
     assert.equal(root.get(seamService).isolation, 'process')
     assert.equal(root.get(seamService).sandboxMode, 'workspace-write')
     assert.deepEqual(root.get(seamService).timeout, { defaultMs: 1000, maxMs: 2000 })
     await profileTree.resolve('ptc-plus').update({ disabled: false })
     await root.loader.await()
+    if (automaticPreset) {
+      assert.equal(profileTree.resolve(presetRow.id).fiber.effectiveConfig.plugins[0].name,
+        'dsh-ptc-plus/ptc-root-adapter')
+    }
     assert.equal(root.get(seamService).timeout, undefined)
     await profileTree.root.update([{ ...originalRow, isolate: null }])
     await root.loader.await()
@@ -504,9 +538,11 @@ async function main() {
     assert.deepEqual(Object.getOwnPropertyDescriptors(state.original), state.descriptors)
     console.log('official profile Include bundle/provider execution installed; frozen original preserved; session run_code/edit_run_code continuous state proved; disable/re-enable/uninstall delegated')
     if (registryAdapter) console.log('PTC Plus registry adapter exposed the admitted tool contract and enforced a capability closure')
+    if (automaticPreset) console.log('Official preset automatically acquired structured capabilities; raw configuration preserved; disable/re-enable restored the declared root')
   } finally {
     await agentScope?.dispose()
     await presetScope?.dispose()
+    await presetLease?.[Symbol.asyncDispose]()
     await root.fiber.dispose()
     await rm(profile, { recursive: true, force: true })
     delete globalThis[stateKey]

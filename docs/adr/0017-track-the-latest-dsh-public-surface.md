@@ -47,8 +47,15 @@ With scoped tool registries, the selected root owns model-direct entry lookup an
 DSH's `ToolStep` owns admission. The shipped PTC root exposes its direct `run_code`
 entry and renders its program SDK. PTC Plus preserves session execution and the
 agent-scoped editor through that composition. Features that consume structured
-program definitions require the preset to mount `ptc-root-adapter`. This row
-constructs DSH's public `PtcToolRegistry` with the deployment's configuration.
+program definitions use `ptc-root-adapter`. `internal/preset-ptc-adapter.js`
+derives that row for official `AgentPreset` declarations through Cordis's public
+`internal/config` hook, including official nested plugin groups. The optional
+Host peer identifies the official declaration class. Raw Loader configuration
+remains owned by DSH. Existing declarations restart through their public fibers;
+withdrawal restores the source declarations. DSH retains generation ownership,
+including the generation pinned by an already mounted Agent. A restart after
+upgrading acquires the adapted generation. Custom root implementations retain
+their own registration contract. This row constructs DSH's public `PtcToolRegistry` with the deployment's configuration.
 `internal/host-tool-sdk.js` resolves the binding view from the accepted entry
 and any public `origin` links an environment registry supplies. An accepted
 batch can still hold the entry after the scope selects another root.
@@ -99,3 +106,10 @@ capability, storage and observation rules independently of transport.
 Feature completion requires evidence from the actual packaged plugin running on the selected unmodified Host, including the affected user flow. Component fixtures and public-interface unit tests validate narrower properties; they do not prove that a required renderer exists or is loaded in that distribution. A clean code review and passing deterministic checks are separate from product acceptance. Both must cover the final change before a feature is described as delivered; commit and publish authorization remain separate user decisions.
 
 Each upstream DSH release becomes the immediate compatibility target and must pass the public-surface, packaging, and model-backed checks appropriate to the change. The automated pull request makes an upstream tag movement an explicit source candidate; the lockfile and CI result keep its proof reproducible after the registry moves again. When a new target falls outside the declared range, its admission bounds must be reviewed and updated with the relevant evidence before claiming support. Historical reports remain attributable through generated runtime metadata or source comments, while a passing older run never substitutes for validation against the latest release.
+
+The admission range is `>=0.2.1-0 <0.2.4 || >=0.3.0-alpha.1 <0.3.1`.
+The added 0.3 line is bounded to the next minor release. Its packed contracts use
+the official `0.3.0-alpha.1` graph with scoped `host` placement, public session
+state envelopes, cell-scoped binding cancellation and automatic preset adoption.
+The earlier line retains the packed `0.2.2-rc.5` and scoped-root evidence. Runtime
+selection follows those public capabilities.

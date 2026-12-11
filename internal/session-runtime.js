@@ -1061,8 +1061,9 @@ const failedNames = [...new Set(this.restoredFromRecord
    * exactly as they do on any other settlement.
    */
   abandonCell(active, result) {
-    if (this.active !== active) return
+    if (this.active !== active || active.settled) return
     active.settled = true
+    active.bindingController.abort(new Error('PTC execution lease expired'))
     clearInterval(active.computeTimer)
     clearTimeout(active.wallTimer)
     active.request.signal?.removeEventListener('abort', active.onAbort)
@@ -1103,8 +1104,9 @@ const failedNames = [...new Set(this.restoredFromRecord
 
   settleCell(active, result, terminate = false) {
     /* c8 ignore next */
-    if (this.active !== active) return
+    if (this.active !== active || active.settled) return
     active.settled = true
+    active.bindingController.abort(active.request.signal?.reason ?? new Error('PTC execution lease expired'))
     // Any cell that settles on a normal path disproves the sequence of cells that
     // never reached the runtime, whichever way it ended.
     this.unmeasuredCells = 0

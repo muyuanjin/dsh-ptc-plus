@@ -297,8 +297,10 @@ export function createEditTransportOwner(ctx, {
         const data = { rootCallId: exec.rootCallId, parentCallId: rootExec.callId,
           subCallId: `${String(exec.callId)}:derived`, name: RUN_CODE, arguments: argumentsValue }
         const executionStart = agent.session.append('tool/ptc-dispatch-start', data)
+        const placement = typeof ctx.tools.setHosts === 'function'
+          ? { host: rootExec.host } : { environment: rootExec.environment }
         const parent = usesToolRegistryRoots(ctx.tools)
-          ? { token: rootExec.token, environment: rootExec.environment } : rootExec.token
+          ? { token: rootExec.token, ...placement } : rootExec.token
         const derivedExec = { callId: data.subCallId, rootCallId: data.rootCallId,
           parent, name: RUN_CODE, arguments: argumentsValue, agent, signal: rootSignal,
           ...(rootExec.toolSet === undefined ? {} : { toolSet: rootExec.toolSet }),
@@ -434,7 +436,7 @@ export function createEditTransportOwner(ctx, {
         && liveSchemas.some(schema => schema?.name === EDIT_RUN_CODE)) {
         throw new Error('ptc-plus: cannot install edit_run_code; the agent scope already owns that tool name')
       }
-      const scopedTools = agent?.ctx?.tools
+      const scopedTools = (agent?.ctx?.get?.('tools') ?? agent?.ctx?.tools)
       if (typeof scopedTools?.register !== 'function') {
         throw new Error('ptc-plus: DSH agent-scoped tools.register is required to expose edit_run_code')
       }

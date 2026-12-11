@@ -252,7 +252,8 @@
         "resolved current cell cwd reaches stable Node wrappers and new child computations without resetting continuous bindings; escaped import environments retain their module source parent",
         "terminated cells settle after helper reclamation; cleanup refusal remains observable without claiming process exit",
         "per-cell dynamic eval and Function import resolution retains its source owner while native interfaces and live logical identities remain shared",
-        "a utilization answer the helper wrote before the host could read it is adopted after a channel read-out that survives queued messages and a blocked host, and a read-out bound ends a backlog at or above its own message count and reports only that no answer was observed"
+        "a utilization answer the helper wrote before the host could read it is adopted after a channel read-out that survives queued messages and a blocked host, and a read-out bound ends a backlog at or above its own message count and reports only that no answer was observed",
+        "program bindings receive the originating cell AbortSignal; cancellation, timeout, disposal and completion expire it exactly once even under synchronous cancellation callbacks, and late binding settlements cannot change the journal or reply into a later cell"
       ],
       "entries": [
         "cell worker",
@@ -301,7 +302,8 @@
         "test/coverage/subprocess-environment-coverage.test.js",
         "test/compiler-service.test.js",
         "test/coverage/compiler-coverage.test.js",
-        "test/isolated-budget-baseline.test.js"
+        "test/isolated-budget-baseline.test.js",
+        "test/session-binding-cancellation.test.js"
       ],
       "dependsOn": [
         "compiler-and-callables"
@@ -444,6 +446,7 @@
         "internal/host-tool-sdk.js",
         "internal/message-sources.js",
         "internal/official-repl-priority.js",
+        "internal/preset-ptc-adapter.js",
         "internal/prompt-text.js",
         "internal/ptc-root-adapter.js",
         "internal/rejected-cell-editor.js",
@@ -530,7 +533,9 @@
         "the assembled request is captured against its host baseline: every added or modified section, every adapted tool schema and every injected context is claimed with its recorded bytes, and a sentence appended to a claimed block changes the capture",
         "official companion resource identity selects dsh-doc before the historical cordis-plugin-development Skill without publishing siblings",
         "public provider release resets live session computation durably; disposed Cordis Agent scopes retain cold recovery; original-provider cleanup remains delegated and failures remain retryable",
-        "the output-block executor receives ordered text fragments while PTC Plus publishes the owned cell's canonical completion through the validated transport; host-issued inspectable tool values cross as canonical program data"
+        "the output-block executor receives ordered text fragments while PTC Plus publishes the owned cell's canonical completion through the validated transport; host-issued inspectable tool values cross as canonical program data",
+        "official preset declarations derive the PTC root adapter through public Cordis configuration hooks while raw and persisted rows retain their source; later activation, reconfiguration and withdrawal follow the Host preset generations even when other public transformers clone effective configuration",
+        "scoped root placement uses the public host or environment capability, and registered readonly session state envelopes preserve fold errors and projection values while released envelopes cannot supply current history evidence"
       ],
       "entries": [
         "run_code",
@@ -550,7 +555,8 @@
         "validateCapabilityProfiles",
         "handBackRuntimeSessions",
         "test:package:consumer",
-        "ptcRuntime.release(owner)"
+        "ptcRuntime.release(owner)",
+        "official AgentPreset configuration resolution"
       ],
       "lifecycle": [
         "register",
@@ -641,7 +647,8 @@
         "test/host-transport-surface.test.js",
         "test/cordis-tools-owner.test.js",
         "test/user-bindings-owner.test.js",
-        "test/session-runtime-dispose.test.js"
+        "test/session-runtime-dispose.test.js",
+        "test/preset-ptc-adapter.test.js"
       ],
       "dependsOn": [
         "execution-kernel",

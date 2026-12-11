@@ -53,16 +53,18 @@ Capabilities select behavior, never a release number. Historical fixture success
 
 ### Scoped PTC tool registry
 
-On DSH hosts with scoped tool registries, the built-in PTC preset supports continuous `run_code`, `tools.edit_run_code`, global bindings, and the Host's typed program tools through the normal PTC Plus installation. The stock root exposes `run_code` through the tools service and publishes its program SDK as rendered text. Pass `{}` explicitly to tools that accept empty input. Inferring an omitted empty argument, capability discovery and rules, capability statistics and description recovery, misplaced native-call repair, and the Cordis companion need the structured program tool definitions.
+Upgrade PTC Plus and restart DSH. Official `AgentPreset` declarations containing `@deepseek-ai/dsh-tool-registry-ptc` automatically use `dsh-ptc-plus/ptc-root-adapter` in their effective configuration. This includes matching rows inside official plugin groups. The adapter supplies structured program definitions for capability discovery and rules, statistics and description recovery, empty-argument inference, misplaced native-call repair, and the optional Cordis companion.
 
-Use a preset override to make those definitions available. In the PTC preset's `config.plugins` list, change the existing PTC registry row's `name` to `dsh-ptc-plus/ptc-root-adapter`. Keep the preset ID `ptc` for the REPL tab and preserve the row's `id`, any call-limit configuration, and the other preset entries. Reload the profile and select PTC mode in DSH.
+DSH retains the raw preset rows and saved profile. PTC Plus preserves row IDs, configuration, disabled expressions and ordering. Disabling or removing the plugin withdraws the derivation and reactivates the source declarations. DSH owns preset generations, so an Agent already mounted during a live configuration change keeps its existing generation. Restarting DSH after the upgrade lets sessions acquire the adapted preset.
+
+A standalone composition or a custom preset registration can explicitly mount the adapter in its PTC scope.
 
 ```yaml
 - id: tool-registry-ptc
   name: dsh-ptc-plus/ptc-root-adapter
 ```
 
-A standalone Cordis composition can use the same row in its PTC scope. Each scope accepts one root. The adapter mounts DSH's official `PtcToolRegistry` and reads the public binding definitions for the selected step. For the Cordis companion, use the row in the `cordis` preset's scope and preserve its program `skill` tool. A Web profile patch that supplies a preset's `config.plugins` replaces its full list, so copy the whole intended composition when overriding a built-in preset.
+Each scope accepts one root. The adapter mounts DSH's official `PtcToolRegistry` and reads the public binding definitions for the selected step. Preserve the row's configuration and the preset's program tools, including `skill` for the Cordis companion. Custom registry implementations retain their own composition contract. An unadapted stock root supports continuous computation and code editing, and tools accepting empty input require an explicit `{}` there.
 
 ## npm Release
 

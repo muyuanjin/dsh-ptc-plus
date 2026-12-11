@@ -336,7 +336,14 @@ export function createSessionLogOwner(ctx) {
     project(agent, requestedEdit) {
       if (Array.isArray(agent?.session?.events)) return projectSessionLog(agent, requestedEdit)
       const registry = registeredService ?? service('sessionProjections')
-      const state = agent?.session === undefined ? undefined : registry?.stateOf?.(agent.session, SESSION_LOG_PROJECTION_KEY)
+      const session = agent?.session
+      const view = session?.readonlyView?.()
+      const envelope = typeof view?.getState === 'function' ? view.getState(SESSION_LOG_PROJECTION_KEY) : undefined
+      const entry = envelope?.meta.registered === false ? undefined : envelope
+      if (entry?.meta.error) throw entry.error
+      const state = typeof view?.getState === 'function'
+        ? entry?.value
+        : session === undefined ? undefined : registry?.stateOf?.(session, SESSION_LOG_PROJECTION_KEY)
       return projectSessionLog(agent, requestedEdit, state)
     },
   })

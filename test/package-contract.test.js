@@ -184,7 +184,7 @@ test('DSH version preflight admits the verified channels and rejects versions ou
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   const lock = JSON.parse(await readFile(new URL('../package-lock.json', import.meta.url), 'utf8'))
   const { evaluatePluginCompatibility } = await import('@deepseek-ai/dsh-app-boot')
-  assert.equal(manifest.engines.dsh, '>=0.2.1-0 <0.2.3')
+  assert.equal(manifest.engines.dsh, '>=0.2.1-0 <0.2.4 || >=0.3.0-alpha.1 <0.3.1')
   assert.equal(lock.packages[''].engines.dsh, manifest.engines.dsh)
   const channels = await readManifest()
   assert.equal(channels.channels.size, 3)
@@ -192,7 +192,7 @@ test('DSH version preflight admits the verified channels and rejects versions ou
     assert.equal(evaluatePluginCompatibility(manifest, {}, host.version), undefined,
       `${host.channel} must pass DSH's own version preflight`)
   }
-  for (const version of ['0.2.0', '0.2.3', '0.3.0']) {
+  for (const version of ['0.2.0', '0.2.4', '0.3.0-alpha.0', '0.3.1']) {
     const issue = evaluatePluginCompatibility(manifest, {}, version)
     assert.equal(issue?.requirements['engines.dsh'], manifest.engines.dsh)
     assert.equal(issue?.exempted, false)

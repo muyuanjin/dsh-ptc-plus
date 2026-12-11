@@ -44,7 +44,7 @@
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": ">=0.2.1-0 <0.2.3"
+    "dsh": ">=0.2.1-0 <0.2.4 || >=0.3.0-alpha.1 <0.3.1"
   },
   "allowScripts": {
     "esbuild": false
@@ -59,6 +59,7 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-agent-preset": "*",
     "@deepseek-ai/dsh-atomic-write": "*",
     "@deepseek-ai/dsh-home-paths": "*",
     "@deepseek-ai/dsh-llm": "*",
@@ -78,6 +79,9 @@
     "@deepseek-ai/dsh-typert-protocol": "*"
   },
   "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-agent-preset": {
+      "optional": true
+    },
     "@deepseek-ai/dsh-ptc-runtime": {
       "optional": true
     },

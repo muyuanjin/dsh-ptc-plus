@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createSessionLogOwner } from '../internal/session-log-view.js'
+import { createSessionLogOwner, createSessionLogProjection } from '../internal/session-log-view.js'
 
 /**
  * The projection owner resolves its registry lazily and tolerates both an agent
@@ -33,6 +33,42 @@ test('a registry without stateOf leaves the projection state undefined', async (
   const owner = ownerWith({ register: () => () => {} })
   const facts = owner.project({ session: { id: 'no-state-of', events: [] } })
   assert.equal(Object.isFrozen(facts), true)
+})
+
+test('session state envelopes supply the projection value before the deprecated registry reader', () => {
+  const projection = createSessionLogProjection()
+  const state = { ...projection.init(), contextStep: 7 }
+  const owner = ownerWith({ register: () => () => {}, stateOf() { throw new Error('deprecated reader used') } })
+  const session = { readonlyView: () => ({ getState(key) {
+    assert.equal(key, projection.key)
+    return { value: state, meta: { registered: true, error: false } }
+  } }) }
+  assert.equal(owner.project({ session }).contextStep, 7)
+})
+
+test('a failed session state fold propagates its original failure', () => {
+  const failure = new Error('projection fold failed')
+  const owner = ownerWith({ register: () => () => {} })
+  const session = { readonlyView: () => ({ getState: () => ({ meta: { registered: true, error: true }, error: failure }) }) }
+  assert.throws(() => owner.project({ session }), error => error === failure)
+})
+
+test('released session state envelopes cannot supply stale projection values or historical fold errors', () => {
+  const state = { ...createSessionLogProjection().init(), contextStep: 7 }
+  const failure = new Error('released projection fold failed')
+  const owner = ownerWith({ register: () => () => {}, stateOf() { throw new Error('deprecated reader used') } })
+  for (const error of [false, true]) {
+    const session = { readonlyView: () => ({ getState: () => ({
+      value: state, error: failure, meta: { registered: false, error },
+    }) }) }
+    assert.throws(() => owner.project({ session }), /session history requires a public sessionQuery observation/)
+  }
+})
+
+test('the preceding registry reader continues to supply projection state', () => {
+  const state = { ...createSessionLogProjection().init(), contextStep: 3 }
+  const owner = ownerWith({ register: () => () => {}, stateOf: () => state })
+  assert.equal(owner.project({ session: {} }).contextStep, 3)
 })
 
 test('the session-log projection is registered through the handle contract too', async () => {

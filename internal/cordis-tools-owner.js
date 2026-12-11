@@ -112,8 +112,9 @@ function requireFiberServices(agent, fiber, owner) {
 function absentCompanionSurfaces(agent) {
   if (typeof agent?.ctx?.get !== 'function') return undefined
   const missing = []
-  if (!sessionExecutionAvailable(agent.ctx.tools, agent, RUN_CODE)) missing.push(`the ${RUN_CODE} tool`)
-  if (hostProgramToolDefinition(agent.ctx.tools, agent, COMPANION_SKILL_TOOL) === undefined) {
+  const tools = agent.ctx.get('tools') ?? agent.ctx.tools
+  if (!sessionExecutionAvailable(tools, agent, RUN_CODE)) missing.push(`the ${RUN_CODE} tool`)
+  if (hostProgramToolDefinition(tools, agent, COMPANION_SKILL_TOOL) === undefined) {
     missing.push(`the ${COMPANION_SKILL_TOOL} tool`)
   }
   if (agent.ctx.get('agentPresets') === undefined) missing.push('the agentPresets service')
@@ -407,7 +408,7 @@ export function createCordisToolsOwner(
     if (mounted !== undefined) {
       return mounted.withdrawn === true ? Promise.resolve() : mounted.activation
     }
-    const tools = agent?.ctx?.tools
+    const tools = (agent?.ctx?.get?.('tools') ?? agent?.ctx?.tools)
     if (usesToolRegistryRoots(tools) && sessionExecutionAvailable(tools, agent, RUN_CODE)
       && !hasProgramToolInventory(tools, agent) && !unobservable.has(agent)) {
       unobservable.add(agent)

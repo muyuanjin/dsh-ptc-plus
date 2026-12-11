@@ -6,5 +6,6 @@ export const name = 'ptc-plus-tool-registry'
 export const inject = ['tools', 'systemPrompt', 'ptcRuntime']
 
 export function apply(ctx, config) {
-  mountHostPtcRoot(ctx, new PtcToolRegistry(ctx, { name: 'run_code', environment: 'bound', config }))
+  const placement = typeof ctx.tools.setHosts === 'function' ? { host: 'bound' } : { environment: 'bound' }
+  mountHostPtcRoot(ctx, new PtcToolRegistry(ctx, { name: 'run_code', ...placement, config }))
 }

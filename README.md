@@ -37,9 +37,9 @@ dsh plugin --profile <profile> add dsh-ptc-plus
 
 把 `<profile>` 换成实际 profile 名称，重启 DSH，在会话中选择 **PTC 模式**。连续计算、调用容错和全局绑定默认开启；升级用 `dsh plugin --profile <profile> add dsh-ptc-plus@latest` 再重启宿主，其他安装方式、Desktop、本地开发启动器和故障排查见[安装指南](docs/installation.md)。
 
-插件声明 DSH 兼容范围 `>=0.2.1-0 <0.2.3`，由宿主执行版本预检；范围内的接口适配仍通过公共能力检查与打包测试验证。
+插件声明 DSH 兼容范围 `>=0.2.1-0 <0.2.4 || >=0.3.0-alpha.1 <0.3.1`，由宿主执行版本预检；范围内的接口适配仍通过公共能力检查与打包测试验证。
 
-已验证官方 npm 版 `0.2.2-rc.5` 和 `0.2.3-alpha.4` 的本地 PTC 执行。在采用作用域根注册表的 DSH 上，默认 PTC 模式可连续执行和编辑代码，也可调用宿主提供的程序工具。使用原生注册表时，接受空参数的工具需显式传入 `{}`。能力搜索、能力规则、安全省略空参数、原生工具误调用修复和 Cordis 伴随功能需要在对应 preset 中[启用 PTC Plus 注册表适配器](docs/installation.md#scoped-ptc-tool-registry)。
+已验证官方 npm 版 `0.2.2-rc.5`、`0.2.3-alpha.4` 和 `0.3.0-alpha.1` 的本地 PTC 执行。升级插件并重启 DSH 后，官方 preset 中的原生 PTC 注册表声明会自动接入 PTC Plus 适配器，能力清单、能力规则、安全省略空参数、原生工具误调用修复和 Cordis 伴随功能随对应设置使用。用户保存的 preset 配置由 DSH 保管。自定义注册表的接入方式见[安装指南](docs/installation.md#scoped-ptc-tool-registry)。
 
 退出或通过内置更新重启 DSH 时，插件释放计算资源，不遍历历史会话。运行中单独卸载插件仍会持久化会话交接提示；重启后的状态恢复沿用会话记录。
 

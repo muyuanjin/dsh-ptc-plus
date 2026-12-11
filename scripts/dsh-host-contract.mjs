@@ -74,19 +74,24 @@ export async function hostSessionFixture(load) {
   if (typeof session.SessionStore === 'function') {
     return {
       SessionStore: session.SessionStore,
+      dataServices: [],
       detached: id => session.Session.create(id),
       prepare: (store, id, options) => store.prepare(id, options),
     }
   }
   const { Session, SessionStore } = await load('@deepseek-ai/dsh-session-store')
-  const { ArraySessionData } = await load('@deepseek-ai/dsh-session-data')
-  const data = (id, { meta, seed, inheritedEventCount } = {}) => new ArraySessionData(
+  const { ArraySessionData, SessionDataService } = await load('@deepseek-ai/dsh-session-data')
+  const dataServices = typeof SessionDataService === 'function'
+    ? [(await load('@deepseek-ai/dsh-session-data-persisted')).PersistedSessionDataService] : []
+  const data = (ctx, id, { meta, seed, inheritedEventCount } = {}) => new ArraySessionData(
     session.checkSessionLog(id, session.buildSessionHeader(id, meta), seed, inheritedEventCount, 'snapshot'),
+    ctx.get('sessionData'),
   )
   return {
     SessionStore,
-    detached: id => Session.fromData(data(id), { mode: 'create' }),
-    prepare: (store, id, options) => store.prepare(data(id, options), { mode: options?.mode ?? 'create' }),
+    dataServices,
+    detached: (id, ctx) => Session.fromData(data(ctx, id), { mode: 'create' }),
+    prepare: (store, id, options) => store.prepare(data(store.ctx, id, options), { mode: options?.mode ?? 'create' }),
   }
 }
 

@@ -8,6 +8,7 @@
 
 import Schema from '@deepseek-ai/schemastery'
 import { randomUUID } from 'node:crypto'
+import { createPresetPtcAdapter } from './internal/preset-ptc-adapter.js'
 import { createDirectSurfaceOwner } from './internal/direct-surface-owner.js'
 import { CapabilityStatisticsStore } from './internal/capability-statistics-store.js'
 import { createCapabilityEnvironment } from './internal/capability-environment.js'
@@ -369,6 +370,9 @@ function installPtCRuntime(ctx, resolvedConfig, seam, toolSchemasForAgent, toolS
     }
   }
   try {
+    const presetAdapter = createPresetPtcAdapter(ctx)
+    disposers.push(() => presetAdapter.dispose())
+    ready = presetAdapter.ready
     const hostRpc = createHostRpc(ctx)
     disposers.push(() => hostRpc.dispose())
     observationInterest = createReplObservationInterest(ctx, activeConfig.replViewEnabled,
@@ -401,7 +405,7 @@ function installPtCRuntime(ctx, resolvedConfig, seam, toolSchemasForAgent, toolS
     if (cordisTools !== undefined) {
       const initialCordisTools = cordisTools
       cordisOwners.add(initialCordisTools)
-      ready = awaitCordisToolsOwner(initialCordisTools, new Promise(() => {}))
+      ready = Promise.all([ready, awaitCordisToolsOwner(initialCordisTools, new Promise(() => {}))])
     }
     userBindings = createUserBindingsOwner(ctx, {
       readSessionLog: sessionLog.read,

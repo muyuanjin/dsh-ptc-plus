@@ -17,7 +17,7 @@ const { default: Loader } = await load('@deepseek-ai/cordis-plugin-loader')
 const { loadOverlayPatches, composeEntries, mountRootInclude } = await load('@deepseek-ai/dsh-app-boot')
 const { ToolRuntime, defineTool } = await load('@deepseek-ai/dsh-tools')
 const { SystemPrompt } = await load('@deepseek-ai/dsh-system-prompt')
-const { SessionStore, prepare } = await hostSessionFixture(load)
+const { SessionStore, prepare, dataServices } = await hostSessionFixture(load)
 const { SessionQueryEngine } = await load('@deepseek-ai/dsh-session-query')
 const { SessionProjectionRegistry } = await load('@deepseek-ai/dsh-session-projection')
 const { agentEvents } = await load('@deepseek-ai/dsh-agent')
@@ -57,9 +57,9 @@ const reports = []
 const record = (name, details) => { reports.push({ name, ...details }); console.log(JSON.stringify(reports.at(-1))) }
 try {
   root.effect(() => root.provide('agents', { list: () => [] }))
-  new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: true, persona: '' })
-  new ToolRuntime(root, presentation.kind === 'registry' ? { mode: presentation.mode } : {})
-  for (const service of [SessionStore, SessionQueryEngine, SessionProjectionRegistry]) await root.plugin(service).await()
+  for (const service of [...dataServices, SessionStore, SessionQueryEngine, SessionProjectionRegistry]) await root.plugin(service).await()
+  await root.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: true }).await()
+  await root.plugin(ToolRuntime, presentation.kind === 'registry' ? { mode: presentation.mode } : {}).await()
   await root.plugin(hostSessionPersistencePlugin(jsonl), { root: join(profile, 'sessions'), compression: 'none' }).await()
   await root.plugin(Loader, { baseUrl: pathToFileURL(process.cwd() + '/').href }).await()
   const originalRows = [{ id: 'fs-local', name: '@deepseek-ai/dsh-fs-local' }, ...selected]

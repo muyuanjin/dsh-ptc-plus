@@ -12,7 +12,7 @@ async function main() {
   const load = name => import(pathToFileURL(require.resolve(name)).href)
   const pluginRoot = dirname(require.resolve('dsh-ptc-plus/package.json'))
   const pluginModule = name => import(pathToFileURL(join(pluginRoot, 'internal', name)).href)
-  const [{ Context }, { detached, SessionStore }, jsonl, { createUserMessage }, direct, config, events] = await Promise.all([
+  const [{ Context }, { detached, SessionStore, dataServices }, jsonl, { createUserMessage }, direct, config, events] = await Promise.all([
     load('@deepseek-ai/cordis'),
     hostSessionFixture(load),
     load('@deepseek-ai/dsh-session-persistence-jsonl'),
@@ -26,12 +26,14 @@ async function main() {
   const fibers = []
   let owner
   try {
-    fibers.push(ctx.plugin(SessionStore))
-    await fibers.at(-1).await()
+    for (const service of [...dataServices, SessionStore]) {
+      fibers.push(ctx.plugin(service))
+      await fibers.at(-1).await()
+    }
     fibers.push(ctx.plugin(hostSessionPersistencePlugin(jsonl), { root, compression: 'zstd' }))
     await fibers.at(-1).await()
     const persistence = ctx.get('sessionPersistence')
-    const session = detached('argument-diagnostic-roundtrip')
+    const session = detached('argument-diagnostic-roundtrip', ctx)
     owner = direct.createDirectSurfaceOwner({ runtimeConfig: config.CONFIG_DEFAULTS, sessionId: agent => agent.id })
     for (const nested of [false, true]) {
       const result = owner.argumentDiagnostic({

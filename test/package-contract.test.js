@@ -652,7 +652,6 @@ test('development graph reporting prefers its declared channel and refuses an in
 test('keeps npm release authority stage-only and bound to a verified tag', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
   const ci = parse(await readFile(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8'))
-  const refresh = parse(await readFile(new URL('../.github/workflows/dsh-baseline-refresh.yml', import.meta.url), 'utf8'))
   const release = parse(await readFile(new URL('../.github/workflows/release.yml', import.meta.url), 'utf8'))
 
   assert.deepEqual(manifest.allowScripts, { esbuild: false })
@@ -699,11 +698,6 @@ test('keeps npm release authority stage-only and bound to a verified tag', async
   )
   assert.doesNotMatch(serializedCi, /npm install|for channel|@deepseek-ai\/dsh@\$channel/)
   assert.doesNotMatch(serializedCi, /npm run (?:check|verify:platform)|NODE_V8_COVERAGE/)
-  const serializedRefresh = JSON.stringify(refresh)
-  assert.match(serializedRefresh, /npm run host:channels:update/)
-  assert.match(serializedRefresh, /GITHUB_TOKEN suppresses workflow runs/)
-  assert.match(serializedRefresh, /gh workflow run ci\.yml/)
-  assert.doesNotMatch(serializedRefresh, /npm run (?:check|verify|test:host-contract)/)
   assert.match(validateTarget.run, /GITHUB_REF/)
   assert.match(validateTarget.run, /GITHUB_SHA/)
   assert.match(revalidateTarget.run, /GITHUB_REF/)

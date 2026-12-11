@@ -126,6 +126,10 @@ return { tree, found, inspected, advanced }
         items: { type: 'string' },
         description: 'Child console output in emission order.',
       },
+      outputTruncated: {
+        type: 'boolean',
+        description: 'True when the Host reports that captured child output was truncated.',
+      },
       result: {
         description: resultDescription,
       },

@@ -333,7 +333,7 @@ export async function updateManifest(options = {}) {
  *
  * The development graph is the materialized host the ordinary gates run against,
  * so leaving it behind while the channel moves would make local verification test a
- * host no channel resolves to. Only the scheduled channel workflow calls this:
+ * host no channel resolves to. Maintainers invoke this through host:channels:graph:
  * ordinary verification never resolves a floating tag.
  * @param {object} options - repository root, npm seam and an already-read record.
  * @returns {Promise<string|undefined>} the version it moved to, or undefined when

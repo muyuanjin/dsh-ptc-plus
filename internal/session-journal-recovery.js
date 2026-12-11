@@ -2809,6 +2809,10 @@ export function recoverJournal(session, currentCallSeq, options = {}) {
       }, state)
       continue
     }
+    if (record.code === undefined && record.result?.journal !== undefined) {
+      registerUnavailable({ seq: record.call.seq, reason: 'missing source for dsh-ptc-plus journal' }, state)
+      continue
+    }
     const invalidReason = invalidResultReasons.get(record.call.seq)
     if (record.result?.journal === undefined || invalidReason !== undefined) {
       registerUnavailable({

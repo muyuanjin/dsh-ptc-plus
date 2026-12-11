@@ -134,6 +134,23 @@ function resultEvent(sourceSeq, value) {
   return { type: 'tool/result', sourceEventSeqs: [sourceSeq], data: { meta: { [JOURNAL_KEY]: value } } }
 }
 
+test('missing source contracts the journal at the last verified cell', () => {
+  const first = callEvent(1, 'first', 'const first = 1')
+  const missing = callEvent(3, 'missing', 'const missing = 2')
+  const later = callEvent(5, 'later', 'const later = 3')
+  const events = [first, { ...resultEvent(1, journal()), seq: 2 }, missing,
+    { ...resultEvent(3, journal()), seq: 4 }, later, { ...resultEvent(5, journal()), seq: 6 }]
+  assert.deepEqual(pathToHead(recoverJournal({ events })).map(node => node.code),
+    ['const first = 1', 'const missing = 2', 'const later = 3'])
+
+  const damaged = structuredClone(events)
+  delete damaged[2].data.arguments
+  const history = recoverJournal({ events: damaged })
+  assert.equal(history.available, false)
+  assert.deepEqual(pathToHead(history).map(node => node.code), ['const first = 1'])
+  assert.match(history.volatileSuffix[0].reason, /missing source/)
+})
+
 test('a non-REPL tool observation keeps its call event because only REPL calls are retained', () => {
   // `write` is not an executable REPL call, so it never enters executableCalls.
   // Its ordinary observation therefore stores the call event itself; the digest

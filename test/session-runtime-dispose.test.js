@@ -8,6 +8,49 @@ import { recoverJournal } from '../internal/session-journal-recovery.js'
 import { isEnvironmentResetEvent } from '../internal/session-journal-schema.js'
 import { SessionRuntime } from '../internal/session-runtime.js'
 
+test('missing historical source contracts once and retains subsequent computation', async t => {
+  const events = []
+  const session = orderedSurfaceSession('missing-source-recovery', events)
+  let sequence = 0
+  const run = async (runtime, program) => {
+    const callId = `cell-${++sequence}`
+    const { callSeq } = appendRunCodeCall(events, callId, program)
+    const execution = await runtime.runTentative({ id: session.id, session, callId }, { program, bindings: [] })
+    runtime.finalize(execution.settlement, true)
+    appendRunCodeResult(events, callId, callSeq, { meta: {
+      dshPtcPlus: execution.settlement.journal,
+      ...(execution.settlement.recoveryBoundaries === undefined ? {} : {
+        dshPtcPlusRecoveryBoundaries: execution.settlement.recoveryBoundaries,
+      }),
+    } })
+    return { callSeq, execution }
+  }
+  const cold = () => {
+    const runtime = new SessionRuntime()
+    t.after(() => runtime.dispose())
+    return runtime
+  }
+  let runtime = cold()
+  const stable = await run(runtime, 'const stable = 1')
+  const missing = await run(runtime, 'const missing = 2')
+  await runtime.dispose()
+  delete events.find(event => event.seq === missing.callSeq).data.arguments
+
+  runtime = cold()
+  const continued = await run(runtime, 'const continued = 3; return [stable, typeof missing, continued]')
+  assert.deepEqual(continued.execution.result.value, [1, 'undefined', 3])
+  assert.equal(continued.execution.result.logs.filter(log => log.includes('PTC-R002')).length, 1)
+  assert.deepEqual(continued.execution.settlement.recoveryBoundaries,
+    [{ failedCallSeq: missing.callSeq, frontierCallSeq: stable.callSeq }])
+  await runtime.dispose()
+
+  runtime = cold()
+  const recovered = await run(runtime, 'return [stable, typeof missing, continued]')
+  assert.deepEqual(recovered.execution.result.value, [1, 'undefined', 3])
+  assert.deepEqual(recovered.execution.result.logs, [])
+  assert.equal(recovered.execution.settlement.recoveryBoundaries, undefined)
+})
+
 test('damaged reset metadata contracts once and preserves new computation across cold recovery', async t => {
   for (const version of [undefined, 2]) {
     const events = []

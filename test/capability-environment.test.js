@@ -50,6 +50,16 @@ const config = overrides => ({ capabilityManagementEnabled: true,
 const schema = name => ({ name, description: `Owner contract for ${name}.`, parameters: { type: 'object' }, output: { type: 'string' } })
 const sections = [{ name: 'tools:sdk', text: 'native sdk' }, { name: 'tool:closed_capability', text: 'closed guidance' }]
 const agentFor = (session, id = session.id) => ({ id, session, signal: new AbortController().signal })
+
+test('capability observation reports when the selected registry has no program inventory', async t => {
+  const session = Session.create('unobservable-registry')
+  const agent = agentFor(session)
+  const ctx = { agents: { list: () => [agent] }, systemPrompt: { assemble: async () => ({ sections: [] }) } }
+  const env = createCapabilityEnvironment({ ctx, config: config(), toolSchemasForAgent: () => [],
+    programToolInventoryAvailable: () => false })
+  t.after(() => env.dispose())
+  await assert.rejects(env.observeAllocation({ sessionId: agent.id }), /selected DSH PTC registry does not expose program tool definitions/)
+})
 /**
  * A provider adapter for fixtures that run the real AgentLoop.
  *

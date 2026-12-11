@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import AgentPreset from '@deepseek-ai/dsh-agent-preset'
@@ -6,6 +7,41 @@ import { createPresetPtcAdapter } from '../internal/preset-ptc-adapter.js'
 
 const native = '@deepseek-ai/dsh-tool-registry-ptc'
 const adapter = 'dsh-ptc-plus/ptc-root-adapter'
+
+test('root adapter selects the Host placement and mounts the native registry', async () => {
+  const registryModule = `
+    export const Config = { marker: true }
+    export class PtcToolRegistry {
+      constructor(ctx, options) { this.options = options; ctx.registry = this }
+      get(name) { if (name !== 'run_code') throw new Error('unexpected tool'); return {} }
+      mountRoot() { return this.options }
+    }
+  `
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === native) return { url: `data:text/javascript,${encodeURIComponent(registryModule)}`, shortCircuit: true }
+      return nextResolve(specifier, context)
+    },
+  })
+  let root
+  try {
+    root = await import('../internal/ptc-root-adapter.js')
+  } finally {
+    hooks.deregister()
+  }
+  assert.deepEqual(root.Config, { marker: true })
+  assert.equal(root.name, 'ptc-plus-tool-registry')
+  assert.deepEqual(root.inject, ['tools', 'systemPrompt', 'ptcRuntime'])
+  for (const [tools, placement] of [[{ setHosts() {} }, { host: 'bound' }], [{}, { environment: 'bound' }]]) {
+    const config = { custom: true }
+    const ctx = { tools, effect(callback) { this.effectCallback = callback } }
+    root.apply(ctx, config)
+    assert.deepEqual(ctx.registry.options, { name: 'run_code', ...placement, config })
+    const effect = ctx.effectCallback()
+    assert.deepEqual(effect.next().value, ctx.registry.options)
+    assert.equal(effect.next().done, true)
+  }
+})
 
 function fixture(t) {
   const ctx = new Context()

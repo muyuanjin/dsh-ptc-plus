@@ -500,6 +500,18 @@ test('Cordis owner accepts a host that keeps the program transport in its tool e
   assert.deepEqual(TEST_CORDIS_TOOL_NAMES.filter(name => executorAgent.definitions.has(name)), TEST_CORDIS_TOOL_NAMES)
   await owner.dispose()
 })
+
+test('Cordis owner reports an unobservable selected registry once per agent', async () => {
+  const agent = scopedAgent('unobservable-registry')
+  agent.ctx.tools.setRoot = () => {}
+  const host = ownerContext([agent])
+  const owner = createCordisToolsOwner(host.ctx, fakeCordisPlugin)
+  await owner.ready
+  assert.equal(host.warnings.filter(([message]) => message.includes('requires the PTC Plus registry adapter')).length, 1)
+  await host.emit('tools/change')
+  assert.equal(host.warnings.filter(([message]) => message.includes('requires the PTC Plus registry adapter')).length, 1)
+  await owner.dispose()
+})
 test('Cordis owner rolls back both contributions when the companion Skill cannot publish', async () => {
   const activationFailure = scopedAgent('skill-activation-failure', {
     skillActivationError: new Error('Skill activation failed'),

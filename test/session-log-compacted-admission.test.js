@@ -122,3 +122,12 @@ test('a checkpoint beyond the replay budget is admitted on its identity chain', 
   consistentResult.digest = factDigest(consistentRest)
   assert.deepEqual(projection.stateSchema.parse(consistent), consistent)
 })
+
+test('a checkpoint rejects a changed settlement identity in its log facts', () => {
+  const projection = createSessionLogProjection({ replayBudgetBytes: 1 })
+  const checkpoint = JSON.parse(JSON.stringify(foldIntoProjection(projection, 1)))
+  const resultFact = checkpoint.logFacts.find(fact => fact.event.type === 'tool/result')
+  assert.ok(resultFact.settlementDigest)
+  resultFact.settlementDigest = 'f'.repeat(64)
+  assert.throws(() => projection.stateSchema.parse(checkpoint), /settlement identity/)
+})

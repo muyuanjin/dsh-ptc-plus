@@ -15292,6 +15292,9 @@ function createAuthoringView(React32, deps) {
     const [compact, setCompact] = React32.useState(false);
     const enlarged = view.visibility === "enlarged";
     const expanded = enlarged || view.visibility === "expanded" && !compact;
+    const setPreviewInert = React32.useCallback((element) => {
+      element?.toggleAttribute("inert", !expanded);
+    }, [expanded]);
     const candidateKey = view.candidateKey;
     React32.useLayoutEffect(() => {
       if (enlarged || !view.reachable || view.visibility === "hidden" || view.candidate === null) return void 0;
@@ -15435,7 +15438,7 @@ function createAuthoringView(React32, deps) {
             className: "ptcPlusBindingDockBody",
             id: content2,
             tabIndex: 0,
-            inert: !expanded ? "" : void 0,
+            ref: setPreviewInert,
             "aria-hidden": !expanded ? true : void 0,
             role: "region",
             "aria-label": t2("bindings.source")
@@ -15451,7 +15454,7 @@ function createAuthoringView(React32, deps) {
           "div",
           {
             className: "ptcPlusBindingDockActions",
-            inert: !expanded ? "" : void 0,
+            ref: setPreviewInert,
             "aria-hidden": !expanded ? true : void 0
           },
           h(ActionButton, {

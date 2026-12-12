@@ -9,7 +9,7 @@ import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
 import { CommandRuntime } from '@deepseek-ai/dsh-commands'
 import { createUserMessage, LlmAdapter, LlmRuntime } from '@deepseek-ai/dsh-llm'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { PersistedSessionDataService, SessionStore } from './host-session-fixture.js'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -50,8 +50,8 @@ export async function bindingWorkflowHost(t) {
   // composition row that selects the host's PTC tool executor.
   const presentation = ptcPresentation()
   const registryConfig = presentation.kind === 'registry' ? { mode: presentation.mode } : {}
-  for (const plugin of [TypertRegistry, SystemPrompt, SessionStore, AgentRegistry, LlmRuntime,
-    SessionProjectionRegistry, SessionQueryEngine, ToolRuntime, CommandRuntime, AgentLoop]) {
+  for (const plugin of [TypertRegistry, PersistedSessionDataService, SessionStore, SessionProjectionRegistry,
+    SystemPrompt, AgentRegistry, LlmRuntime, SessionQueryEngine, ToolRuntime, CommandRuntime, AgentLoop]) {
     const config = plugin === ToolRuntime ? registryConfig
       : plugin === SystemPrompt ? { includeHarnessIdentity: false, persona: '' } : undefined
     const fiber = ctx.plugin(plugin, config)

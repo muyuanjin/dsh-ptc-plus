@@ -607,6 +607,10 @@ export function createAuthoringView(React, deps) {
     const [compact, setCompact] = React.useState(false)
     const enlarged = view.visibility === 'enlarged'
     const expanded = enlarged || view.visibility === 'expanded' && !compact
+    // React 18 and 19 serialize inert differently. Let the DOM own its presence.
+    const setPreviewInert = React.useCallback(element => {
+      element?.toggleAttribute('inert', !expanded)
+    }, [expanded])
     const candidateKey = view.candidateKey
     React.useLayoutEffect(() => {
       if (enlarged || !view.reachable || view.visibility === 'hidden' || view.candidate === null) return undefined
@@ -710,14 +714,14 @@ export function createAuthoringView(React, deps) {
             label: t('bindings.reviewClose'), onClick: close }))),
       !enlarged && view.visibility !== 'expanded' ? null : h(React.Fragment, null,
         h('div', { className: 'ptcPlusBindingDockBody', id: content, tabIndex: 0,
-          inert: !expanded ? '' : undefined, 'aria-hidden': !expanded ? true : undefined,
+          ref: setPreviewInert, 'aria-hidden': !expanded ? true : undefined,
           role: 'region', 'aria-label': t('bindings.source') },
           view.message === null ? null : h('p', { className: 'ptcPlusMessage ptcPlusDanger', role: 'status' }, t(view.message)),
           view.message === null ? null : h(ActionButton, { disabled: view.busy,
             onClick: () => review.reset() }, t('bindings.reviewRetry')),
           h(BindingCandidateContent, { candidate: view.candidate, t, showName: false })),
         h('div', { className: 'ptcPlusBindingDockActions',
-          inert: !expanded ? '' : undefined, 'aria-hidden': !expanded ? true : undefined },
+          ref: setPreviewInert, 'aria-hidden': !expanded ? true : undefined },
           h(ActionButton, { className: 'ptcPlusBindingDockDiscard', 'data-kind': 'ghost',
             disabled: !view.writable || view.busy,
             onClick: () => act('discard-draft') }, t('bindings.draftDiscard')),

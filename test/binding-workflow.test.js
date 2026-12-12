@@ -3,7 +3,7 @@ import { recordedSessionEvents as sessionEvents } from './session-observation-fi
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { Session } from './host-session-fixture.js'
 import { bindingWorkflowHost } from './binding-workflow-fixture.js'
 import { createUserBindingDraftProjection, readBindingAction } from '../internal/user-binding-draft-projection.js'
 import { auditBindingWorkflow, auditRuntimeContexts } from '../scripts/acceptance-contract.mjs'

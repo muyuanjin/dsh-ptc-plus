@@ -1,5 +1,5 @@
 import { apply } from '../index.js'
-import { Context } from '@deepseek-ai/cordis'
+import { detachedSessionContext } from './host-session-fixture.js'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { recordedSessionEvents as sessionEvents } from './session-observation-fixture.js'
@@ -245,7 +245,7 @@ export function fixture(config = {}, fixtureOptions = {}) {
     ...(fixtureOptions.settings === undefined ? {} : { settings: fixtureOptions.settings }),
     sessions: { list: () => [], flush: async () => false, messageProjections: [], ...fixtureOptions.sessions },
     sessionPersistence: { list: async () => [], open: async () => { throw new Error('No persisted fixture session') } },
-    sessionProjections: new SessionProjectionRegistry(new Context()),
+    sessionProjections: detachedSessionContext.get('sessionProjections') ?? new SessionProjectionRegistry(detachedSessionContext),
     sessionQuery: { async observeSession(id) {
       const session = defaultSessions.get(id)
       if (session === undefined) throw new Error(`fixture has no observation source for ${id}`)

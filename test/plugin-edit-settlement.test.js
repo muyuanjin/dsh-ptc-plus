@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import test from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { Session } from './host-session-fixture.js'
 import { SessionRuntime } from '../internal/session-runtime.js'
 import {
   appendOnlySession,

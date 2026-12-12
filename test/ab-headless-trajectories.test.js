@@ -31,7 +31,7 @@ import { collectTrajectoryFacts, machineBudgetFailures, MACHINE_BUDGET_KEYS, pen
 import { aggregateTrajectories, trajectoryDelta } from '../scripts/ab-trajectory-report.mjs'
 import { cleanupOwnedPath } from '../scripts/headless-host.mjs'
 import { apply as observeToolResults, readEvaluationToolResults } from '../scripts/evaluation-tool-results.mjs'
-import { Session } from '@deepseek-ai/dsh-session'
+import { Session } from './host-session-fixture.js'
 import { capabilityConfiguration, createCapabilityEnvironment } from '../internal/capability-environment.js'
 
 const persona = 'You are a coding agent powered by the {{model}} model.'
@@ -365,15 +365,14 @@ test('rejects missing isolation, fake headless rows, and any second treatment', 
 
   const nativeTools = rows(false)
   const presentation = ptcPresentation()
+  const nativeId = presentation.kind === 'root-registry' ? 'tool-registry-native' : 'tool-executor-native'
   if (presentation.kind === 'registry') {
     nativeTools.find(row => row.id === 'tools').config.mode = 'native'
   } else {
-    // An executor host selects presentation by composition row, so the same
-    // mistake is selecting the native executor instead of the PTC one.
-    nativeTools.find(row => row.id === 'tool-executor-native').disabled = false
+    nativeTools.find(row => row.id === nativeId).disabled = false
   }
   assert.throws(() => validateConfigPair(nativeTools, baseline, runtime),
-    new RegExp(presentation.kind === 'registry' ? 'does not use tools mode' : 'does not disable tool-executor-native'))
+    new RegExp(presentation.kind === 'registry' ? 'does not use tools mode' : `does not disable ${nativeId}`))
 })
 
 test('compares only injections visible before the first model request', () => {

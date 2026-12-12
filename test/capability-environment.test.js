@@ -1,4 +1,6 @@
-import { attachNativeExecutor , runTool} from './tool-executor-fixture.js'
+import { attachNativeExecutor, runTool } from './tool-executor-fixture.js'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { hostProgramToolSchemas } from '../internal/host-tool-sdk.js'
 import { CONFIG_DEFAULTS } from '../internal/config-spec.js'
 import { PLAN_NAVIGATION, PLAN_OVERAGE, PLAN_OVERAGE_HOLE } from '../internal/prompt-text.js'
 import { createCapabilityPlan } from '../internal/capability-plan.js'
@@ -13,8 +15,8 @@ import { AgentRegistry, agentEvents } from '@deepseek-ai/dsh-agent'
 import { LlmAdapter, createSystemMessage, createToolResultMessage, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { McpResourceRuntime } from '@deepseek-ai/dsh-mcp-resources'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session, SessionStore } from '@deepseek-ai/dsh-session'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { Session, SessionStore } from './host-session-fixture.js'
+import { appendPluginRecord } from './host-session-fixture.js'
 import { CommandRuntime } from '@deepseek-ai/dsh-commands'
 import { capabilityCommandReceipt } from '../internal/capability-command-receipt.js'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
@@ -1334,7 +1336,7 @@ test('a session choice is a record the next composition materializes, and a glob
   const ctx = new Context()
   const skills = { snapshot: async () => ({ complete: true, skills: [] }) }
   ctx.effect(() => ctx.provide('skills', skills))
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const agent = agentFor(Session.create('choice-projection-failure')); agent.runMaintenance = operation => operation(agent.signal)
   const env = createCapabilityEnvironment({ ctx, config: config(), toolSchemasForAgent: () => [schema('run_code'), schema('probe')] })
   t.after(async () => { await env.dispose(); await ctx.fiber.dispose() })
@@ -1402,7 +1404,7 @@ test('cold session controls restore prior temporary choices before change or ref
 test('a session choice recorded before the first system head never touches the surface', async t => {
   const ctx = new Context()
   new CommandRuntime(ctx)
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const saved = config()
   const make = () => { const env = createCapabilityEnvironment({ ctx, config: saved, toolSchemasForAgent: () => [schema('run_code'), schema('probe')] }); t.after(() => env.dispose()); return env }
   const env = make()
@@ -1444,7 +1446,7 @@ test('a session choice recorded before the first system head never touches the s
 
 for (const action of ['choice', 'refresh']) test(`a cancelled first-session ${action} command appends no unconfirmed plan`, async t => {
   const ctx = new Context(); new CommandRuntime(ctx)
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const env = createCapabilityEnvironment({ ctx, config: config(), toolSchemasForAgent: () => [schema('run_code'), schema('probe')] })
   const agent = agentFor(Session.create('cancel-pending-choice')); agent.runMaintenance = operation => operation(agent.signal)
   let ready; const prepared = new Promise(resolve => { ready = resolve })
@@ -1489,7 +1491,7 @@ for (const action of ['choice', 'refresh']) test(`a cancelled first-session ${ac
 
 test('pre-session capability changes are records taken at once and publish no plan', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const env = createCapabilityEnvironment({ ctx, config: config(), toolSchemasForAgent: () => [schema('run_code'), schema('probe')] })
   const agent = agentFor(Session.create('initial-capability-choices'))
   agent.runMaintenance = operation => operation(agent.signal)
@@ -1525,7 +1527,7 @@ test('pre-session capability changes are records taken at once and publish no pl
 
 test('a session that decides before its first step writes a record the released format accepts', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const env = createCapabilityEnvironment({ ctx, config: config(),
     toolSchemasForAgent: () => [schema('run_code'), schema('probe')] })
   t.after(async () => { await env.dispose(); await ctx.fiber.dispose() })
@@ -1552,7 +1554,7 @@ test('a session that decides before its first step writes a record the released 
 
 test('every decision restates the choices this session already recorded', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const env = createCapabilityEnvironment({ ctx, config: config(),
     toolSchemasForAgent: () => [schema('run_code'), schema('probe'), schema('other')] })
   t.after(async () => { await env.dispose(); await ctx.fiber.dispose() })
@@ -1573,7 +1575,7 @@ test('every decision restates the choices this session already recorded', async 
 
 test('a later session choice restates every decision this session recorded', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const env = createCapabilityEnvironment({ ctx, config: config(), toolSchemasForAgent: () => [] })
   const agent = agentFor(Session.create('choice-accumulation'))
   t.after(async () => { await env.dispose(); await ctx.fiber.dispose() })
@@ -1609,7 +1611,7 @@ test('a session surface without the public append method states that its choice 
 
 test('a choice recorded by a second process restates every decision the session already made', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const make = () => { const env = createCapabilityEnvironment({ ctx, config: config(),
     toolSchemasForAgent: () => [schema('run_code'), schema('probe'), schema('other')] }); t.after(() => env.dispose()); return env }
   t.after(() => ctx.fiber.dispose())
@@ -1639,7 +1641,7 @@ test('a choice recorded by a second process restates every decision the session 
 
 test('a cold composition builds the plan from the record when the log holds no plan', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const make = () => { const env = createCapabilityEnvironment({ ctx, config: config(),
     toolSchemasForAgent: () => [schema('run_code'), schema('probe'), schema('other')] }); t.after(() => env.dispose()); return env }
   t.after(() => ctx.fiber.dispose())
@@ -1662,7 +1664,7 @@ test('a cold composition builds the plan from the record when the log holds no p
 
 test('a session whose choices live only in its delivered plan keeps them after the upgrade', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const schemas = [schema('run_code'), schema('probe'), schema('other')]
   const writing = createCapabilityEnvironment({ ctx, config: config(), toolSchemasForAgent: () => schemas })
   t.after(() => writing.dispose())
@@ -1847,7 +1849,7 @@ test('a delivered plan that disagrees with the session record is recomposed from
 
 test('successful first-session refresh receipts retain the refreshed source after cold restore', async t => {
   const ctx = new Context(); new CommandRuntime(ctx)
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const make = settings => createCapabilityEnvironment({ ctx, config: settings, toolSchemasForAgent: () => [schema('run_code'), schema('probe')] })
   const env = make(config()); t.after(() => env.dispose())
   const agent = agentFor(Session.create('refresh-pending-success')); agent.runMaintenance = operation => operation(agent.signal)
@@ -1872,7 +1874,7 @@ test('successful first-session refresh receipts retain the refreshed source afte
 
 test('SDK output contracts use only public scoped schemas and definitions with detached JSON', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   const agent = agentFor(Session.create('public-sdk-contract'))
   const scope = createScope(ctx, agent)
@@ -1883,13 +1885,13 @@ test('SDK output contracts use only public scoped schemas and definitions with d
   })))
   register(ctx, 'string')
   register(scope.ctx, 'number')
-  const publicTools = { schemas: target => ctx.tools.schemas(target), get: (name, target) => ctx.tools.get(name, target) }
+  const publicTools = { schemas: target => hostProgramToolSchemas(ctx.tools, target), get: (name, target) => ctx.tools.get(name, target) }
   assert.equal(toolSdkSchemas(publicTools)[0].output.type, 'string')
   const observed = toolSdkSchemas(publicTools, agent)
   assert.equal(observed[0].output.type, 'number')
   observed[0].output.type = 'boolean'
   assert.equal(toolSdkSchemas(publicTools, agent)[0].output.type, 'number')
-  assert.equal(Object.hasOwn(ctx.tools.schemas(agent)[0], 'output'), false)
+  assert.equal(Object.hasOwn(hostProgramToolSchemas(ctx.tools, agent)[0], 'output'), false)
   assert.throws(() => toolSdkSchemas({ schemas: () => [schema('missing')], get: () => undefined }), /output schema must be lossless JSON/)
 })
 
@@ -1899,7 +1901,7 @@ test('SDK contracts state the step admission when one is given, and the registry
   // names members no step delivers, which is the leak one declaration surface had while
   // the program and the explorable metadata agreed with each other.
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   const agent = agentFor(Session.create('admitted-sdk-contract'))
   t.after(() => ctx.fiber.dispose())
@@ -1911,11 +1913,10 @@ test('SDK contracts state the step admission when one is given, and the registry
   }
   const names = schemas => schemas.map(schema => schema.name)
   assert.deepEqual(names(toolSdkSchemas(ctx.tools, agent)).sort(), ['probe', 'undelivered'])
-  const admission = new Map([['probe', ctx.tools.get('probe', agent)]])
-  const toolSet = { view: scope => (scope === agent ? admission : new Map()) }
-  assert.deepEqual(names(toolSdkSchemas(ctx.tools, agent, toolSet)), ['probe'],
+  const toolStep = ToolStep.capture({ getAll: () => [ctx.tools.get('probe', agent)] }, agent)
+  assert.deepEqual(names(toolSdkSchemas(ctx.tools, agent, { toolStep })), ['probe'],
     'a contract list follows the step admission exactly as the Host does')
-  assert.deepEqual(names(toolSdkSchemas(ctx.tools, agent, { view: () => new Map() })), [],
+  assert.deepEqual(names(toolSdkSchemas(ctx.tools, agent, { toolStep: ToolStep.capture({ getAll: () => [] }, agent) })), [],
     'an admission that delivers nothing declares nothing')
 })
 
@@ -2024,7 +2025,7 @@ test('allocation observation reads workspace coverage and budget choices without
 
 test('Skill inventory follows the public current directory while saved plans and project statistics stay distinct', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new SkillRegistry(ctx)
   const initial = Session.create('current-skill-directory')
   const agent = agentFor(Session.create(initial.id, [], { ...initial.header, cwd: '/original-project' }))
@@ -2062,7 +2063,7 @@ test('Skill inventory follows the public current directory while saved plans and
 
 test('empty Host instructions preserve tool and MCP contracts, ownership, restoration and refresh', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   t.after(() => ctx.fiber.dispose())
   let instructions = ''
@@ -2160,7 +2161,7 @@ test('a routine provider release keeps the frozen plan when the session resumes'
 
 test('new Skills outside a frozen plan stay declared and usable until refresh folds them into the plan', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   if (ctx.get('workingDirectory') === undefined) provideWorkingDirectoryFixture(ctx)
   new SkillRegistry(ctx)
@@ -2203,7 +2204,7 @@ test('new Skills outside a frozen plan stay declared and usable until refresh fo
 
 test('Host tools added after the plan froze stay declared and callable until refresh', async t => {
   const ctx = new Context(); t.after(() => ctx.fiber.dispose())
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   const tool = name => defineTool({ name, description: name, parameters: {},
     output: { schema: { type: 'string' }, render: () => [] }, execute: async () => name })
@@ -2226,7 +2227,7 @@ test('Host tools added after the plan froze stay declared and callable until ref
 
 test('an explicit availability rule keeps a late Host tool closed across declarations and dispatch', async t => {
   const ctx = new Context(); t.after(() => ctx.fiber.dispose())
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   const tool = name => defineTool({ name, description: name, parameters: {},
     output: { schema: { type: 'string' }, render: () => [] }, execute: async () => name })
@@ -2272,7 +2273,7 @@ async function settle(env, agent) {
 
 test('real ToolRuntime preserves SDK output contracts and detects output-only changes during description recovery', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   t.after(() => ctx.fiber.dispose())
   const output = { type: 'object', additionalProperties: false, properties: { lines: { type: 'array', items: {
@@ -2289,8 +2290,8 @@ test('real ToolRuntime preserves SDK output contracts and detects output-only ch
   ctx.effect(() => unregister)
   const agent = agentFor(Session.create('sdk-output-description-recovery'))
   agent.runMaintenance = operation => operation(agent.signal)
-  const modelSchemas = JSON.stringify(ctx.tools.schemas(agent))
-  assert.equal(Object.hasOwn(ctx.tools.schemas(agent)[0], 'output'), false)
+  const modelSchemas = JSON.stringify(hostProgramToolSchemas(ctx.tools, agent))
+  assert.equal(Object.hasOwn(hostProgramToolSchemas(ctx.tools, agent)[0], 'output'), false)
   const env = createCapabilityEnvironment({ ctx, config: config({ 'tools.read': 'full' }),
     toolSchemasForAgent: target => toolSdkSchemas(ctx.tools, target) })
   t.after(() => env.dispose())
@@ -2316,7 +2317,7 @@ test('real ToolRuntime preserves SDK output contracts and detects output-only ch
   assert.match((await step()).messages.find(message => message.source?.form === 'capability-descriptions').content[0].text, /lines:/)
   unregister()
   ctx.effect(() => ctx.tools.register(definition({ type: 'string' })))
-  assert.equal(JSON.stringify(ctx.tools.schemas(agent)), modelSchemas, 'An output-only change leaves model-facing schemas byte-stable.')
+  assert.equal(JSON.stringify(hostProgramToolSchemas(ctx.tools, agent)), modelSchemas, 'An output-only change leaves model-facing schemas byte-stable.')
   assert.equal((await step()).messages.some(message => message.source?.form === 'capability-descriptions'), false,
     'The recorded output contract must not be restored as the current API after an output-only change.')
   const currentSchemas = toolSdkSchemas(ctx.tools, agent)
@@ -2514,7 +2515,7 @@ test('first capability plan remains provisional across rejected and aborted step
 
 test('a capability plan never precedes the protected head and restores strictly', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   // The strict restore below reads the released header, which requires the delegation depth
   // the fixture states explicitly.
   const base = Session.create('first-capability-plan-real-loop')
@@ -2820,7 +2821,7 @@ test('capability contracts keep the Host SDK member shape for valid and exotic n
 
 test('Skill contracts preserve model and user invocation eligibility across disclosure, discovery and Host loading', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   if (ctx.get('workingDirectory') === undefined) provideWorkingDirectoryFixture(ctx)
   new SkillRegistry(ctx)
@@ -2959,7 +2960,7 @@ test('shared loaders have no executable member when their selector domains are e
 
 test('closed Skills disappear from host invocation without reading bodies and refresh sees original providers', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   if (ctx.get('workingDirectory') === undefined) provideWorkingDirectoryFixture(ctx)
   new SkillRegistry(ctx)
@@ -3186,7 +3187,7 @@ test('discarded computation expansion recovers complete contracts and resource i
 
 test('Host final outcomes count admitted capability calls while pre-dispatch cancellation does not', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   t.after(() => ctx.fiber.dispose())
   const agent = agentFor(Session.create('host-capability-outcomes'))
@@ -3266,7 +3267,7 @@ test('initial full contracts and mixed inspect evidence recover identically afte
 
 test('disposing an MCP resource provider removes discovery, selectors and recovered descriptions', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false, personaPrefix: '', personaSuffix: '' }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   await ctx.plugin(McpResourceRuntime).await()
   t.after(() => ctx.fiber.dispose())
@@ -3494,7 +3495,7 @@ test('composed collection without management observes actual public availability
 
 for (const collection of [false, true]) test(`management off keeps Host tool withdrawal and additions usable with collection ${collection}`, async t => {
   const ctx = new Context(); t.after(() => ctx.fiber.dispose())
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   const tool = name => defineTool({ name, description: name, parameters: {},
     output: { schema: { type: 'string' }, render: () => [] }, execute: async () => name })
@@ -3504,7 +3505,7 @@ for (const collection of [false, true]) test(`management off keeps Host tool wit
   const observations = []
   const env = createCapabilityEnvironment({ ctx, config: { ...CONFIG_DEFAULTS,
     capabilityStatistics: JSON.stringify({ enabled: collection, windowSize: 10, minimumSamples: 1, fullThreshold: .5 }) },
-    toolSchemasForAgent: agent => ctx.tools.schemas(agent),
+    toolSchemasForAgent: agent => hostProgramToolSchemas(ctx.tools, agent),
     store: { available(_agent, snapshot) { if(collection)observations.push(snapshot.plan.entries.map(entry => entry.id)) } } })
   t.after(() => env.dispose())
   await acceptPreparation(env, agent, [])
@@ -3633,7 +3634,7 @@ test('public AgentLoop completes parent and child turns and resumes them after a
   }
   ctx.effect(() => ctx.llm.registerAdapter(['fixture'],
     fixtureLlmAdapter(async (provider, model) => ({ provider, id: model, name: model, contextWindow: 8192 }), stream)))
-  await ctx.plugin(AgentLoop, { agents: [] }).await()
+  await ctx.plugin(AgentLoop).await()
   const env = createCapabilityEnvironment({ ctx, config: config(), toolSchemasForAgent: target => toolSdkSchemas(ctx.tools, target) })
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembly = await next(); await env.prepare(context.agent, assembly.sections)
@@ -3773,7 +3774,7 @@ test('initial and refreshed capability plans require a complete Skill observatio
 
 test('all unselected features and preview-only delegate the public incomplete Skill catalog lifecycle', async t => {
   const ctx = new Context(); t.after(() => ctx.fiber.dispose())
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx); if (ctx.get('workingDirectory') === undefined) provideWorkingDirectoryFixture(ctx); new SkillRegistry(ctx); skillTool.apply(ctx)
   ctx.effect(() => ctx.skills.registerProvider(() => ({ name: 'unavailable',
     list: async () => { throw new Error('provider temporarily unavailable') }, get: async () => undefined })))
@@ -4078,7 +4079,7 @@ test('composed recovery without management publishes only actual Host Skill and 
 
 test('composed collection without management excludes absent invocation paths and follows real Host restoration', async t => {
   const ctx = new Context(); t.after(() => ctx.fiber.dispose())
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx); if (ctx.get('workingDirectory') === undefined) provideWorkingDirectoryFixture(ctx); new SkillRegistry(ctx); skillTool.apply(ctx)
   await ctx.plugin(McpResourceRuntime).await()
   ctx.effect(() => ctx.skills.register({ name: 'unloadable', description: 'Model only', source: 'runtime', content: 'MODEL_ONLY',
@@ -4095,7 +4096,7 @@ test('composed collection without management excludes absent invocation paths an
   policy.items['tools.skill'] = { availability: 'closed' }
   const env = createCapabilityEnvironment({ ctx, config: composedConfig(policy, { capabilityManagementEnabled: false,
     capabilityStatistics: '{"enabled":true,"windowSize":10,"minimumSamples":1,"fullThreshold":0.5}' }),
-    toolSchemasForAgent: target => ctx.tools.schemas(target), store: { available(_agent, snapshot) { observed.push(snapshot) } } })
+    toolSchemasForAgent: target => hostProgramToolSchemas(ctx.tools, target), store: { available(_agent, snapshot) { observed.push(snapshot) } } })
   t.after(() => env.dispose())
   const assembly = await ctx.systemPrompt.assemble({ agent, scope: agent, signal: agent.signal })
   await acceptPreparation(env, agent, assembly.sections)
@@ -4120,14 +4121,14 @@ test('composed collection without management excludes absent invocation paths an
 
 test('composed closed Skill loader preserves public user injection and replaces misleading Host summaries', async t => {
   const ctx = new Context(); t.after(() => ctx.fiber.dispose())
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx); if (ctx.get('workingDirectory') === undefined) provideWorkingDirectoryFixture(ctx); new SkillRegistry(ctx); skillTool.apply(ctx)
   ctx.effect(() => ctx.skills.register({ name: 'algebra', description: 'Algebra instructions', content: 'USER_ALGEBRA_BODY', source: 'runtime' }))
   const agent = agentFor(Session.create('composed-user-skill'))
   const scope = createScope(ctx, agent); agent.ctx = scope.ctx; t.after(() => scope.dispose())
   const policy = JSON.parse(CONFIG_DEFAULTS.capabilityPolicy); policy.items['tools.skill'] = { availability: 'closed' }
   const env = createCapabilityEnvironment({ ctx, config: { ...CONFIG_DEFAULTS, capabilityManagementEnabled: true, capabilityPolicy: JSON.stringify(policy) },
-    toolSchemasForAgent: candidate => ctx.tools.schemas(candidate) })
+    toolSchemasForAgent: candidate => hostProgramToolSchemas(ctx.tools, candidate) })
   t.after(() => env.dispose()); await env.prepare(agent, [])
   const messages = [createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '/algebra Please use this skill.' }] })]
   const payload = { agent, messages, signal: agent.signal, turn: 1, step: 1 }
@@ -4304,7 +4305,7 @@ test('Skill projection restores its prior state after publication failure and re
     },
   }
   ctx.effect(() => ctx.provide('skills', skills))
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   const agent = agentFor(Session.create('skill-projection-rollback'))
   agent.runMaintenance = operation => operation(agent.signal)
   // A choice now travels through the host's plugin-record writer, so a refused publication
@@ -4342,7 +4343,7 @@ test('Skill projection restores its prior state after publication failure and re
 
 test('a first Skill projection is disposed when its new plan cannot be published', async t => {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   let disposals = 0
   ctx.effect(() => ctx.provide('skills', {
     snapshot: async () => ({ complete: true, skills: [] }),

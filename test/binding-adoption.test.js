@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { Session } from './host-session-fixture.js'
 import {
   BINDING_ADOPTION_FORM,
   BINDING_ADOPTION_RECORD,

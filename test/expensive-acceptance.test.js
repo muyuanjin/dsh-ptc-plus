@@ -32,7 +32,7 @@ import { editRejectedCell } from '../internal/rejected-cell-editor.js'
 import { runtimeAvailabilityMessage } from '../internal/runtime-messages.js'
 import { ptcPresentation, ptcPresentationPatchLines } from '../scripts/dsh-host-contract.mjs'
 import { analyzeSession } from '../scripts/ab-headless-trajectories.mjs'
-import { Session } from '@deepseek-ai/dsh-session'
+import { Session } from './host-session-fixture.js'
 import { createCapabilityEnvironment as createEnvironment } from '../internal/capability-environment.js'
 
 const createCapabilityEnvironment = options => createEnvironment({ ...options,

@@ -529,12 +529,11 @@ test('does not revive request policy from an assembly cleared while awaiting', a
 
 test('preserves canonical run_code results through the real DSH ToolRuntime pipeline', async (t) => {
   const ctx = new CordisContext()
-  new SystemPrompt(ctx, {
+  new SystemPrompt(ctx, SystemPrompt.Config({
     includeHarnessIdentity: false,
     includeRuntimeContext: false,
-    persona: '',
     toolOrder: undefined,
-  })
+  }))
   const originalRuntime = Object.freeze({
     language: 'typescript',
     isolation: 'worker-thread',

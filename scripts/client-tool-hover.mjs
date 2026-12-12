@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
+import { browserClientModules } from './client-test.config.mjs'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
 import { SETTINGS_COPY } from '../src/client-copy.js'
@@ -32,7 +33,7 @@ const fixture = await build({
     import * as React from 'react';
     import {createRoot} from 'react-dom/client';
     import {createPortal} from 'react-dom';
-    import {CodeBlock,DisclosureRow} from '@deepseek-ai/dsh-client-ui-primitives';
+    import {CodeBlock,DisclosureRow} from '@deepseek-ai/dsh-client-ui-primitives/client';
     import {createPtcToolView} from './src/client-tool-view.js';
     import {installStyles} from './src/client-styles.js';
     import {SETTINGS_COPY} from './src/client-copy.js';
@@ -69,6 +70,7 @@ const fixture = await build({
     render();
   ` },
   bundle: true, platform: 'browser', format: 'iife', write: false, outfile: 'tool-hover-fixture.js',
+  plugins: [browserClientModules],
   loader: { '.svg': 'dataurl', '.png': 'dataurl', '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl' },
   define: { 'process.env.NODE_ENV': JSON.stringify('production') },
 })

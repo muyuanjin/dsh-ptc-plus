@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
 import { createUserMessage, LlmAdapter, LlmRuntime } from '@deepseek-ai/dsh-llm'
-import { Session, SessionStore } from '@deepseek-ai/dsh-session'
+import { enterSession, PersistedSessionDataService, Session, SessionStore } from './host-session-fixture.js'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
@@ -28,11 +28,37 @@ import {
 const state = text => [{ name: PTC_STATE_NAMES[0], text }]
 const tip = ordinal => ({ name: `tools:ptc-plus-tip/platform-command-failure/${ordinal}`, text: 'Inspect the current executable.' })
 const user = text => createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] })
-const logRegistry = new SessionProjectionRegistry(new Context())
-logRegistry.register(createSessionLogProjection())
+function projectionRegistry() {
+  const ctx = new Context()
+  new PersistedSessionDataService(ctx)
+  return new SessionProjectionRegistry(ctx)
+}
+const logRegistry = projectionRegistry()
+const logHandle = await logRegistry.register(createSessionLogProjection())
+// Exercise the projection contract directly so a schema rejection remains
+// observable before the host discards that row and folds the entire log.
+function logCheckpoint(projection = createSessionLogProjection()) {
+  const row = (val, seq) => ({ [projection.key]: { val, seq, ver: projection.stateVersion } })
+  return {
+    stateOf: session => logHandle.stateOf(session),
+    checkpoint: session => row(logHandle.stateOf(session), session.seq - 1),
+    restoreFloor(rows) {
+      const saved = rows[projection.key]
+      return saved?.ver === projection.stateVersion ? saved.seq + 1 : 0
+    },
+    restore(rows, events, floor) {
+      assert.equal(floor, this.restoreFloor(rows))
+      const saved = rows[projection.key]
+      let state = saved?.ver === projection.stateVersion
+        ? projection.stateSchema.parse(saved.val) : projection.init()
+      for (const event of events) state = projection.apply(state, event)
+      return { checkpoint: row(state, floor + events.length - 1) }
+    },
+  }
+}
 const sessionEvents = session => session.snapshotEvents()
 const viewOf = session => Array.isArray(session?.events) ? projectSessionLog({ session })
-  : projectSessionLog({ session }, undefined, logRegistry.stateOf(session, 'ptcPlusSessionLog'))
+  : projectSessionLog({ session }, undefined, logHandle.stateOf(session))
 const viewForAgent = agent => viewOf(agent.session)
 const append = (session, message) => session.append('user/message', message, { surfaceOp: 'append' })
 
@@ -109,7 +135,7 @@ test('historical availability wording stays readable while new messages use the 
 test('application shutdown does not enumerate session history or append provider withdrawals', async () => {
   const ctx = new Context()
   new SessionStore(ctx)
-  const session = ctx.sessions.create('shutdown-handback')
+  const session = enterSession(ctx, 'shutdown-handback')
   append(session, runtimeBindingCatalogMessage({ name: PTC_BINDING_CATALOG, text: 'Live API' }))
   const eventsBefore = session.snapshotEvents()
   let released = false
@@ -135,7 +161,7 @@ test('application shutdown does not enumerate session history or append provider
 test('provider handback persists live and unloaded sessions without creating an agent or waking a model', async t => {
   const ctx = new Context()
   new SessionStore(ctx)
-  const live = ctx.sessions.create('live-handback')
+  const live = enterSession(ctx, 'live-handback')
   append(live, runtimeBindingCatalogMessage({ name: PTC_BINDING_CATALOG, text: 'Live API' }))
   const offline = Session.create('offline-handback')
   append(offline, runtimeBindingCatalogMessage({ name: PTC_BINDING_CATALOG, text: 'Offline API' }))
@@ -179,7 +205,7 @@ test('provider handback rejects missing public owners and an unconfirmed durabil
   await assert.rejects(handBackRuntimeSessions({ get: () => undefined }), /requires the public session/)
   const ctx = new Context(); new SessionStore(ctx)
   t.after(() => ctx.fiber.dispose())
-  const session = ctx.sessions.create('unconfirmed-handback')
+  const session = enterSession(ctx, 'unconfirmed-handback')
   append(session, runtimeBindingCatalogMessage({ name: PTC_BINDING_CATALOG, text: 'Binding API' }))
   ctx.effect(() => ctx.provide('sessionPersistence', { list: async () => [], open: async () => assert.fail('No offline session') }))
   ctx.effect(() => ctx.provide('sessionQuery', { observeSession: async () => ({ source: 'live', events: session.snapshotEvents(),
@@ -193,11 +219,11 @@ test('provider handback rejects missing public owners and an unconfirmed durabil
   assert.equal(session.deriveMessages().filter(message => readRuntimeAvailability(message) === 'unloaded').length, 1)
 })
 
-test('host-only log facts survive public checkpoint restore and session forks', async t => {
+test('host-only log facts survive projection checkpoint restore and session forks', async t => {
   const ctx = new Context()
   const fibers = []
   t.after(async () => { for (const fiber of fibers.reverse()) await fiber.dispose() })
-  for (const plugin of [SessionStore, SessionProjectionRegistry, SessionQueryEngine]) {
+  for (const plugin of [PersistedSessionDataService, SessionStore, SessionProjectionRegistry, SessionQueryEngine]) {
     const fiber = ctx.plugin(plugin)
     fibers.push(fiber)
     await fiber.await()
@@ -206,27 +232,41 @@ test('host-only log facts survive public checkpoint restore and session forks', 
   const feature = ctx.plugin({ apply(scope) { owner = createSessionLogOwner(scope) } })
   fibers.push(feature)
   await feature.await()
-  const parent = ctx.sessions.create('log-projection-parent')
+  const parent = enterSession(ctx, 'log-projection-parent', await ctx.sessionData.create('log-projection-parent'))
   const first = append(parent, runtimeStateMessage(state('first')))
   append(parent, runtimeNoticeMessage(tip(1)))
-  const checkpoint = JSON.parse(JSON.stringify(ctx.sessionProjections.checkpoint(parent)))
-  assert.deepEqual(ctx.sessionProjections.snapshot(parent).values, {})
+  const entry = parent.readonlyView().getState('ptcPlusSessionLog')
+  const checkpoint = JSON.parse(JSON.stringify({ ptcPlusSessionLog: {
+    val: entry.value, seq: entry.meta.seq, ver: entry.meta.stateVersion,
+  } }))
+  assert.equal(Object.hasOwn(ctx.sessionProjections.snapshot(parent).values, 'ptcPlusSessionLog'), false)
   append(parent, runtimeStateMessage(state('second')))
   parent.append('user/message', user('replace only the first snapshot'), {
     surfaceOp: replaceSurface(first.seq, first.seq), sourceEventSeqs: [first.seq],
   })
   const observation = await owner.read(parent)
   assert.deepEqual(observation.surface.nodes, parent.surface.nodes)
-  const floor = ctx.sessionProjections.restoreFloor(checkpoint)
-  const restored = ctx.sessionProjections.restore(checkpoint, observation.events.slice(floor), floor, parent.header, 0)
-  const restoredView = projectSessionLog({ session: parent }, undefined, restored.checkpoint.ptcPlusSessionLog.val)
+  let rows = checkpoint
+  ctx.effect(() => ctx.provide('sessionProjectionCache', { checkpointRowsFor: () => rows }))
+  const releaseReader = ctx.effect(() => ctx.provide('sessionPersistence', {
+    open: async () => ({ header: parent.header, inheritedEventCount: 0,
+      read: async () => ({ events: observation.events, eventState: 'snapshot' }), close: async () => {} }),
+  }))
+  const restore = async () => {
+    const data = await ctx.sessionData.open(parent.id, { mode: 'read' })
+    return data.getState('ptcPlusSessionLog').value
+  }
+  const restored = await restore()
+  const restoredView = projectSessionLog({ session: parent }, undefined, restored)
   assert.deepEqual(restoredView, owner.project({ session: parent }))
   assert.equal(restoredView.visibleRuntimeFacts.snapshot.sections[0].text, 'second')
-  const olderCheckpoint = { ptcPlusSessionLog: { ...checkpoint.ptcPlusSessionLog, ver: 16 } }
-  assert.equal(ctx.sessionProjections.restoreFloor(olderCheckpoint), 0)
-  const rebuilt = ctx.sessionProjections.restore(olderCheckpoint, observation.events, 0, parent.header, 0)
-  assert.deepEqual(rebuilt.checkpoint, restored.checkpoint)
-  const child = ctx.sessions.fork(parent, undefined, 'log-projection-child')
+  rows = { ptcPlusSessionLog: { ...checkpoint.ptcPlusSessionLog, ver: 16 } }
+  assert.deepEqual(await restore(), restored)
+  rows = { ptcPlusSessionLog: { ...checkpoint.ptcPlusSessionLog, val: {} } }
+  assert.deepEqual(await restore(), restored)
+  releaseReader()
+  const childId = 'log-projection-child'
+  const child = enterSession(ctx, childId, await parent.readonlyView().fork(childId, { at: parent.seq - 1 }))
   assert.deepEqual(owner.project({ session: child }), owner.project({ session: parent }))
   append(child, runtimeStateMessage(state('child only')))
   assert.equal(owner.project({ session: parent }).visibleRuntimeFacts.snapshot.sections[0].text, 'second')
@@ -322,9 +362,8 @@ test('admission proves digest-bound continuity: it rejects a tampered fact diges
   assert.throws(() => projection.stateSchema.parse(unexpected), /retention summary|PTC session-log projection/u)
 })
 
-test('public restore rejects malformed nested timeline evidence before advancing a valid suffix', () => {
-  const registry = new SessionProjectionRegistry(new Context())
-  registry.register(createSessionLogProjection())
+test('projection restore rejects malformed nested timeline evidence before advancing a valid suffix', () => {
+  const registry = logCheckpoint()
   const session = Session.create('typed-checkpoint-admission')
   append(session, runtimeStateMessage(state('checkpoint')))
   const checkpoint = JSON.parse(JSON.stringify(registry.checkpoint(session)))
@@ -343,10 +382,9 @@ test('public restore rejects malformed nested timeline evidence before advancing
   assert.deepEqual(refolded.checkpoint.ptcPlusSessionLog.val, registry.stateOf(session, 'ptcPlusSessionLog'))
 })
 
-test('public restore rejects self-certified run chronology and refolds the newer failed edit target', () => {
-  const registry = new SessionProjectionRegistry(new Context())
+test('projection restore rejects self-certified run chronology and refolds the newer failed edit target', () => {
   const projection = createSessionLogProjection()
-  registry.register(projection)
+  const registry = logCheckpoint(projection)
   const session = Session.create('checkpoint-chronology-admission')
   const journal = completion => ({ version: 1, bindingMode: 'loose', status: 'durable',
     calls: [], operations: [], confirms: [], diagnostics: [], completion })
@@ -412,9 +450,8 @@ test('public restore rejects self-certified run chronology and refolds the newer
 })
 
 test('checkpoint edit target source and dispatch eligibility derive from retained publications', () => {
-  const registry = new SessionProjectionRegistry(new Context())
   const projection = createSessionLogProjection()
-  registry.register(projection)
+  const registry = logCheckpoint(projection)
   const session = Session.create('checkpoint-edit-source-admission')
   session.append('turn/start', { turn: 1 })
   const run = session.append('tool/call', { turn: 1, step: 1, name: 'run_code', callId: 'run',
@@ -449,9 +486,8 @@ test('checkpoint edit target source and dispatch eligibility derive from retaine
   }
 })
 
-test('public checkpoint restore derives persistent edit claims from dispatch and settlement facts', () => {
-  const registry = new SessionProjectionRegistry(new Context())
-  registry.register(createSessionLogProjection())
+test('projection checkpoint restore derives persistent edit claims from dispatch and settlement facts', () => {
+  const registry = logCheckpoint()
   const session = Session.create('checkpoint-claim-admission')
   session.append('turn/start', { turn: 1 })
   const run = session.append('tool/call', { turn: 1, step: 1, name: 'run_code', callId: 'run',
@@ -492,9 +528,8 @@ test('public checkpoint restore derives persistent edit claims from dispatch and
   }
 })
 
-test('public checkpoint restore proves ordinary result deduplication before admitting a suffix', () => {
-  const registry = new SessionProjectionRegistry(new Context())
-  registry.register(createSessionLogProjection())
+test('projection checkpoint restore proves ordinary result deduplication before admitting a suffix', () => {
+  const registry = logCheckpoint()
   const session = Session.create('checkpoint-result-observation-admission')
   const run = session.append('tool/call', { turn: 1, step: 1, name: 'run_code', callId: 'run',
     arguments: JSON.stringify({ code: 'let value = 1', description: 'probe' }) })
@@ -533,9 +568,8 @@ test('public checkpoint restore proves ordinary result deduplication before admi
     registry.stateOf(session, 'ptcPlusSessionLog'))
 })
 
-test('public checkpoint restore proves pending identities and genuine ambiguity from correlation inputs', () => {
-  const registry = new SessionProjectionRegistry(new Context())
-  registry.register(createSessionLogProjection())
+test('projection checkpoint restore proves pending identities and genuine ambiguity from correlation inputs', () => {
+  const registry = logCheckpoint()
   const session = Session.create('checkpoint-pending-correlation')
   const empty = JSON.parse(JSON.stringify(registry.checkpoint(session)))
   const run = session.append('tool/call', { turn: 1, step: 1, name: 'run_code', callId: 'run',
@@ -581,9 +615,8 @@ test('public checkpoint restore proves pending identities and genuine ambiguity 
   assert.deepEqual(restored.checkpoint.ptcPlusSessionLog.val, registry.stateOf(session, 'ptcPlusSessionLog'))
 })
 
-test('public checkpoint restore requires public prune evidence for an active replacement window', () => {
-  const registry = new SessionProjectionRegistry(new Context())
-  registry.register(createSessionLogProjection())
+test('projection checkpoint restore requires public prune evidence for an active replacement window', () => {
+  const registry = logCheckpoint()
   const session = Session.create('checkpoint-prune-window-correlation')
   session.append('tool/call', { turn: 1, step: 1, name: 'run_code', callId: 'run',
     arguments: JSON.stringify({ code: 'let value = 1' }) })
@@ -610,9 +643,8 @@ test('public checkpoint restore requires public prune evidence for an active rep
     registry.stateOf(session, 'ptcPlusSessionLog'))
 })
 
-test('public checkpoint restore reconstructs settlement and journal caches from normalized event facts', () => {
-  const registry = new SessionProjectionRegistry(new Context())
-  registry.register(createSessionLogProjection())
+test('projection checkpoint restore reconstructs settlement and journal caches from normalized event facts', () => {
+  const registry = logCheckpoint()
   const session = Session.create('checkpoint-result-lifecycle-evidence')
   const run = session.append('tool/call', { turn: 1, step: 1, name: 'run_code', callId: 'run',
     arguments: JSON.stringify({ code: 'let value = 1', description: 'probe' }) })
@@ -664,9 +696,8 @@ test('public checkpoint restore reconstructs settlement and journal caches from 
     registry.stateOf(session, 'ptcPlusSessionLog'))
 })
 
-test('public checkpoint restore proves exact ordered visibility from presentation input facts', () => {
-  const registry = new SessionProjectionRegistry(new Context())
-  registry.register(createSessionLogProjection())
+test('projection checkpoint restore proves exact ordered visibility from presentation input facts', () => {
+  const registry = logCheckpoint()
   const session = Session.create('checkpoint-public-surface-evidence')
   const catalog = { name: PTC_BINDING_CATALOG, text: 'declare function availableApi(): number' }
   const first = session.append('user/message', runtimeBindingCatalogMessage(catalog), { surfaceOp: 'append' })
@@ -1234,7 +1265,7 @@ async function hostFixture(t, includeRuntimeContext = true) {
   // exists before that registry, the registry exists before the loop reads a turn boundary,
   // and a tool executor answers the registry's model-facing tool projection.
   for (const [plugin, config] of [
-    [SystemPrompt, { includeRuntimeContext }], [SessionStore], [SessionProjectionRegistry],
+    [PersistedSessionDataService], [SessionStore], [SessionProjectionRegistry], [SystemPrompt, { includeRuntimeContext }],
     [LlmRuntime], [ToolRuntime], [AgentRegistry], [AgentLoop],
   ]) {
     const fiber = ctx.plugin(plugin, config)
@@ -1264,7 +1295,7 @@ async function hostFixture(t, includeRuntimeContext = true) {
     scope.on('system-prompt/assemble', (assembly, context, next) => owner.assemble(assembly, context, next))
     scope.on('agent/pre-step', (payload, next) => owner.preStep(payload, next))
     scope.on('agent/pre-step', async ({ agent }, next) => {
-      if (cancel) { agent.cancel(); return { kind: 'reject' } }
+      if (cancel) { agent.cancel({ kind: 'user' }); return { kind: 'reject' } }
       return reject ? { kind: 'reject' } : next()
     })
     scope.on('agent/disposed', ({ agent }) => owner.disposeAgent(agent))

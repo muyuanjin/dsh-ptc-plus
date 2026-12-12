@@ -46,6 +46,7 @@ export function provideWorkingDirectoryFixture(ctx, defaultDirectory = process.c
   }
   ctx.effect(() => ctx.provide('workingDirectory', {
     defaultDirectory,
+    host: () => undefined,
     get: current,
     ensure: async agent => current(agent.session),
     async set(agent, path) {

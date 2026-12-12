@@ -151,7 +151,7 @@ export function hostProgramToolSchemas(tools, scope, admission) {
 }
 
 export function projectHostToolSchema(definition) {
-  return errors.api.projectToolSchema(definition, false)
+  return errors.api.projectToolSchema(definition, true)
 }
 
 const inspectableValue = (await loadCandidate('@deepseek-ai/dsh-ptc-runtime'))?.PtcInspectableValue

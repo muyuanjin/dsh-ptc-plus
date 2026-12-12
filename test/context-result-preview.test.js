@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { PersistedSessionDataService, enterSession, SessionStore } from './host-session-fixture.js'
 import { SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { toolSdkSchemas } from '../internal/program-bindings.js'
@@ -34,8 +34,8 @@ class FailedSpillStore extends SpillStore {
 
 async function fixture(t, storage, managed = true, choices = {}) {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false,
-    personaPrefix: '', personaSuffix: '' })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false,
+    personaPrefix: '', personaSuffix: '' }))
   new ToolRuntime(ctx); attachNativeExecutor(ctx)
   const root = await mkdtemp(join(tmpdir(), 'ptc-context-preview-'))
   t.after(async () => { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }) })
@@ -51,9 +51,10 @@ async function fixture(t, storage, managed = true, choices = {}) {
     async execute() { executions += 1; return canonical },
   })))
   new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
   await ctx.plugin(SessionQueryEngine).await()
-  const agent = { id: 'preview-agent', session: ctx.sessions.create('preview-session') }
+  const agent = { id: 'preview-agent', session: enterSession(ctx, 'preview-session') }
   const env = createCapabilityEnvironment({ ctx, config: { capabilityManagementEnabled: managed,
     capabilityBaseline: '[]', capabilityOverrides: '{}', capabilityStatistics: '{"enabled":false}',
     modelPreviewTokens: 256, ...choices }, toolSchemasForAgent: target => toolSdkSchemas(ctx.tools, target),

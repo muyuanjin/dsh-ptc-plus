@@ -701,6 +701,14 @@ export function createDirectSurfaceOwner({
             return section
           })
         : assembly.sections
+      // Incremental system prompts retain omitted sections. Clear a filtered
+      // contribution explicitly and let the host retire disposed registrations.
+      if (projectsSections && context?.session !== undefined && context.toolStep !== undefined) {
+        const retained = new Set(sections.map(section => section.name))
+        for (const section of assembly.sections) {
+          if (!retained.has(section.name)) sections.push(section.retire ? section : { ...section, text: '' })
+        }
+      }
       if (id !== undefined) {
         // A top-level call is repaired into a program call only for a member this step
         // delivers: the admission is what the declaration and the program state, so a

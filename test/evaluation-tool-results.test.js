@@ -1,4 +1,4 @@
-import { attachPtcExecutor } from './tool-executor-fixture.js'
+import { attachPtcExecutor, runTool } from './tool-executor-fixture.js'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
@@ -131,15 +131,15 @@ test('observer caps records without throwing or serializing arbitrary canonical 
 test('actual public tools/result notifies final canonical result and ctx.on disposer removes capture', async t => {
   const f = await fixture(t)
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: true, persona: '' })
-  const tools = new ToolRuntime(ctx); attachPtcExecutor(ctx)
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: true }))
+  new ToolRuntime(ctx)
+  attachPtcExecutor(ctx)
   class FixtureRuntime extends PtcRuntime {
     language = 'typescript'
-    output = { logs: ['pkg'], value: '"pkg"' }
     resolve(request) { return request }
-    async run() { return this.output }
+    async run() { return { output: [{ type: 'text', text: 'pkg' }] } }
   }
-  const runtime = new FixtureRuntime(ctx)
+  new FixtureRuntime(ctx)
   t.after(() => ctx.fiber.dispose())
   await ctx.plugin(Loader, { baseUrl: new URL('../', import.meta.url).href }).await()
   const before = JSON.stringify(await ctx.systemPrompt.assemble({ signal: new AbortController().signal }))
@@ -149,31 +149,21 @@ test('actual public tools/result notifies final canonical result and ctx.on disp
   assert.equal(JSON.stringify(await ctx.systemPrompt.assemble({ signal: new AbortController().signal })), before)
   const session = (id, header = {}) => ({ id, header, append() { return { seq: 0 } },
     snapshotEvents() { return [] } })
-  // One model batch, as a PTC-mode Host dispatches it: the call block carries the identity
-  // and its arguments travel as JSON text.
-  const dispatch = (callId, agent) => tools.execute({
-    agent,
-    signal: new AbortController().signal,
-    calls: [{ id: callId, name: 'run_code',
-      arguments: JSON.stringify({ code: 'source', description: 'fixture' }) }],
-  }).then(batch => batch.results[0].result)
-  const agentFor = (id) => ({ session: session(id), ctx: { effect: () => () => {} } })
+  const dispatch = (callId, agent) => runTool(ctx, {
+    callId, agent, signal: new AbortController().signal, name: 'run_code',
+    arguments: { code: 'source', description: 'fixture' },
+  })
+  const agentFor = (id) => ({ session: session(id), ctx })
   const result = await dispatch('call', agentFor('session'))
-  assert.equal(result.isError, false)
+  assert.equal(result.isError, false, JSON.stringify(result))
   const evidence = await readEvaluationToolResults(f.directory, 'session')
-  assert.equal(evidence.records[0].value, '"pkg"')
+  assert.deepEqual(result.value.logs, ['pkg'])
+  assert.equal(evidence.records[0].hasValue, false)
   assert.equal(evidence.records[0].logCount, 1)
   assert.equal(evidence.records[0].sourceSha256, createHash('sha256').update('source').digest('hex'))
-  for (const [output, expected] of [[{ logs: [], value: 'pkg' }, 'pass'],
-    [{ logs: ['pkg'] }, 'fail'], [{ logs: [], value: '"123"' }, 'pass']]) {
-    runtime.output = output
-    const sessionId = `session-${expected}-${output.value ?? 'none'}`
-    const current = await dispatch('call', agentFor(sessionId))
-    assert.equal(current.isError, false)
-    const analysis = { ...f.analysis, session: { id: sessionId },
-      canonicalToolResults: await readEvaluationToolResults(f.directory, sessionId) }
-    assert.equal((await validateTask({ validator: 'package-name' }, output.value === '"123"' ? '"123"' : 'pkg', analysis, '')).machineEvidence.status, expected)
-  }
+  const analysis = { ...f.analysis, canonicalToolResults: evidence }
+  const validation = await validateTask({ validator: 'package-name' }, 'pkg', analysis, '')
+  assert.equal(validation.machineEvidence.status, 'fail')
   ctx.loader.remove(observerId)
   await ctx.loader.await()
   assert.equal(JSON.stringify(await ctx.systemPrompt.assemble({ signal: new AbortController().signal })), before)

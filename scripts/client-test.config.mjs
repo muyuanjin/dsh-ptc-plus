@@ -72,10 +72,23 @@ function entryShape(path) {
   const source = readFileSync(path, 'utf8')
   const ast = parse(source, { ecmaVersion: 'latest', sourceType: 'module' })
   let factory
+  const chunks = new Map()
   walk(ast, node => {
-    if (node.type === 'Property' && node.key?.name === 'factory') factory = node.value
+    if (node.type !== 'CallExpression' || node.callee.property?.name !== 'load'
+      || node.callee.object?.property?.name !== '__ModuleLoader__') return
+    const properties = node.arguments[0]?.properties ?? []
+    const field = name => properties.find(property => property.key?.name === name)?.value
+    const body = field('factory')
+    if (!body) return
+    const chunk = field('chunk')
+    if (!chunk) factory = body
+    else {
+      const name = chunk.type === 'Literal' ? chunk.value : chunk.quasis?.[0]?.value.cooked
+      if (!name || chunk.expressions?.length) throw new Error(`Invalid client chunk in ${path}`)
+      chunks.set(`./${name}`, body)
+    }
   })
-  if (factory !== undefined) return { shape: 'factory', source, factory }
+  if (factory !== undefined) return { shape: 'factory', source, factory, chunks }
   if (ast.body.some(node => ESM_DECLARATIONS.has(node.type))) return { shape: 'module' }
   throw new Error(`Client entry is neither a ModuleLoader factory nor an ES module: ${path}`)
 }
@@ -117,10 +130,13 @@ function clientModules() {
       let source = entry.source
       const factory = entry.factory
       const imports = new Set()
-      walk(factory, node => {
-        if (node.type === 'CallExpression' && node.callee?.name === 'require'
-          && typeof node.arguments[0]?.value === 'string') imports.add(node.arguments[0].value)
-      })
+      for (const body of [factory, ...entry.chunks.values()]) {
+        walk(body, node => {
+          if (node.type !== 'CallExpression' || node.callee?.name !== 'require') return
+          const name = node.arguments[0]?.value
+          if (typeof name === 'string' && !entry.chunks.has(name)) imports.add(name)
+        })
+      }
       const names = factory.body.body.flatMap(statement => {
         const expression = statement.type === 'ExpressionStatement' ? statement.expression : undefined
         return expression?.type === 'AssignmentExpression' && expression.left?.object?.name === 'exports'
@@ -142,17 +158,41 @@ function clientModules() {
       return [
         ...dependencies.map((name, index) => `import * as dep${index} from ${JSON.stringify(clientDependency(name))};`),
         `const deps = {${dependencies.map((name, index) => `${JSON.stringify(name)}:dep${index}`).join(',')}};`,
-        'let definition; const window = { __ModuleLoader__: { load(value) { definition = value } } };',
-        source,
-        'const dependency = name => { if (!(name in deps)) throw new Error(`Unknown Client dependency ${name}`); return deps[name] };',
+        'let definition; const chunks = new Map();',
+        'const clientLoader = { load(value) {',
+        '  if (value.chunk) chunks.set("./" + value.chunk, value.factory); else definition = value;',
+        '} };',
+        source.replaceAll('window.__ModuleLoader__.load(', 'clientLoader.load('),
+        'const dependency = name => {',
+        '  if (!Object.hasOwn(deps, name) && chunks.has(name)) deps[name] = chunks.get(name)(dependency);',
+        '  if (!Object.hasOwn(deps, name)) throw new Error(`Unknown Client dependency ${name}`);',
+        '  return deps[name];',
+        '};',
         // The loader also hands entries their asset URLs; a test renderer serves
         // the shipped path itself, which is what a stylesheet `url()` receives.
         'dependency.asset = id => id;',
+        'const stylesheets = definition.meta?.()?.stylesheets ?? {};',
+        'export const __testStyles = Object.values(stylesheets).map(sheet => sheet.text(dependency)).join("\\n");',
         'const loaded = definition.factory(dependency);',
         ...[...new Set(names)].map((name, index) => `const value${index} = loaded[${JSON.stringify(name)}]; export { value${index} as ${name} };`),
       ].join('\n')
     },
   }
+}
+
+export const browserClientModules = {
+  name: 'ptc-browser-client-modules',
+  setup(build) {
+    const modules = clientModules()
+    build.onResolve({ filter: /^@deepseek-ai\/.*\/client$/ }, ({ path }) => {
+      const id = modules.resolveId(path)
+      return id.startsWith(prefix) ? { path: id.slice(prefix.length), namespace: 'dsh-client' } : { path: id }
+    })
+    build.onLoad({ filter: /.*/, namespace: 'dsh-client' }, ({ path }) => ({
+      resolveDir: dirname(path),
+      contents: modules.load(prefix + path) + '\nconst style = document.createElement("style"); style.textContent = __testStyles; document.head.append(style);',
+    }))
+  },
 }
 
 export default defineConfig({

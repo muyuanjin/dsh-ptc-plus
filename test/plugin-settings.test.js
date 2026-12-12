@@ -9,7 +9,7 @@ import { apply, Config, inject } from '../index.js'
 import { CONFIG_FIELDS, CONFIG_GROUPS, CONFIG_MODULES, SETTINGS_NAMESPACE } from '../internal/config-spec.js'
 import { resolveConfig } from '../internal/runtime-config.js'
 import { executionPolicies } from '../internal/binding-update-policy.js'
-import { Session } from '@deepseek-ai/dsh-session'
+import { detachedSessionContext, Session } from './host-session-fixture.js'
 import { readCapabilityContextMessage } from '../internal/capability-environment.js'
 import { readRuntimeMessage, runtimeStateMessage } from '../internal/runtime-messages.js'
 import { createFixtureExecutionProvider, createFixtureSessionServices, createHostContext, describeSections, executionInstalled, runHookChain, serviceInjector } from './host-fixture.js'
@@ -304,6 +304,7 @@ function hostContext(settings = undefined, agents = [], options = {}) {
                       || (options.invalidDraftProjectionDisposer === true
                         && definition.key === 'ptcPlusBindingDraft')) return undefined
                     projectionDefinitions.push(definition)
+                    const registration = detachedSessionContext.sessionData.register(definition)
                     let registered = true
                     let unregistering
                     const unregister = () => {
@@ -314,6 +315,7 @@ function hostContext(settings = undefined, agents = [], options = {}) {
                       }
                       const finish = () => {
                         if (definition.key !== 'ptcPlusBindingDraft') {
+                          registration()
                           registered = false
                           const index = projectionDefinitions.indexOf(definition)
                           if (index !== -1) projectionDefinitions.splice(index, 1)
@@ -323,6 +325,7 @@ function hostContext(settings = undefined, agents = [], options = {}) {
                           options.draftProjectionDisposeFailures -= 1
                           throw new Error('draft projection disposal failed')
                         }
+                        registration()
                         registered = false
                         const index = projectionDefinitions.indexOf(definition)
                         if (index !== -1) projectionDefinitions.splice(index, 1)

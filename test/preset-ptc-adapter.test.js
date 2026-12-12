@@ -9,6 +9,7 @@ const native = '@deepseek-ai/dsh-tool-registry-ptc'
 const adapter = 'dsh-ptc-plus/ptc-root-adapter'
 
 test('root adapter selects the Host placement and mounts the native registry', async () => {
+  await import('../internal/host-tool-sdk.js')
   const registryModule = `
     export const Config = { marker: true }
     export class PtcToolRegistry {

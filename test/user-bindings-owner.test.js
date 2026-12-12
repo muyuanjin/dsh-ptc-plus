@@ -7,12 +7,12 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { Worker } from 'node:worker_threads'
 import { readBindingToggle } from '../internal/binding-toggle-receipt.js'
-import { Session } from '@deepseek-ai/dsh-session'
+import { Session } from './host-session-fixture.js'
 import { Context } from '@deepseek-ai/cordis'
 import { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import { AgentLoop } from '@deepseek-ai/dsh-agent-loop'
 import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { enterSession, SessionStore } from './host-session-fixture.js'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { ToolRuntime } from '@deepseek-ai/dsh-tools'
@@ -142,7 +142,7 @@ test('binding toggles before the first task leave no receipts queued for the mod
 
 test('binding toggles before startup are silent and active receipts are not repeated after compaction', async t => {
   const ctx = new Context(); new SessionStore(ctx)
-  const session = ctx.sessions.create('binding-receipt-compaction')
+  const session = enterSession(ctx, 'binding-receipt-compaction')
   const agent = { session, signal: new AbortController().signal }
   const target = ownerFixture(); target.ctx.agents = { list: () => [agent] }
   const owner = createUserBindingsOwner(target.ctx, { enabled: true, store: fakeStore() })

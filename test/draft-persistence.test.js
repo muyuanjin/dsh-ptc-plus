@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { Session, SessionStore } from '@deepseek-ai/dsh-session'
+import { PersistedSessionDataService, Session, SessionStore } from './host-session-fixture.js'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import * as jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { hostSessionPersistencePlugin } from '../scripts/dsh-host-contract.mjs'
@@ -151,7 +151,7 @@ test('persisted settlement chronology rejects damaged shortcuts and preserves or
     for (const fiber of fibers.reverse()) await fiber.dispose()
     await rm(root, { recursive: true, force: true })
   })
-  for (const plugin of [SessionStore, SessionProjectionRegistry]) {
+  for (const plugin of [PersistedSessionDataService, SessionStore, SessionProjectionRegistry]) {
     fibers.push(ctx.plugin(plugin))
     await fibers.at(-1).await()
   }
@@ -160,8 +160,10 @@ test('persisted settlement chronology rejects damaged shortcuts and preserves or
   const persistence = ctx.get('sessionPersistence')
   const registry = ctx.get('sessionProjections')
   const projection = createSessionLogProjection()
-  const unregister = registry.register(projection)
-  t.after(unregister)
+  const handle = await registry.register(projection)
+  t.after(() => handle.dispose())
+  let rows = {}
+  ctx.effect(() => ctx.provide('sessionProjectionCache', { checkpointRowsFor: () => rows }))
   const journal = completion => ({ version: 1, bindingMode: 'loose', status: 'durable',
     calls: [], operations: [], confirms: [], diagnostics: [], completion })
   for (const journaled of [false, true]) {
@@ -187,7 +189,9 @@ test('persisted settlement chronology rejects damaged shortcuts and preserves or
     }
     const older = appendTool('older', 'run_code', { code: 'let older = 1', description: 'older' },
       journaled ? { kind: 'return', hasValue: true, value: encodeValue(1) } : undefined)
-    const checkpoint = JSON.parse(JSON.stringify(registry.checkpoint(session)))
+    const checkpoint = JSON.parse(JSON.stringify({ [projection.key]: {
+      ver: projection.stateVersion, seq: session.seq - 1, val: handle.stateOf(session),
+    } }))
     const newer = appendTool('newer', 'run_code', { code: 'let newer = 2; throw Error("failed")', description: 'newer' },
       { kind: 'throw', error: { kind: 'Error', message: 'failed' } })
     let source = older.result
@@ -209,11 +213,20 @@ test('persisted settlement chronology rejects damaged shortcuts and preserves or
     let stored
     try { stored = reader === undefined ? await persistence.load(session.id) : await reader.read() }
     finally { await reader?.close() }
-    const refolded = registry.restore({}, stored.events, 0, session.header, 0).checkpoint.ptcPlusSessionLog.val
-    const floor = registry.restoreFloor(checkpoint)
-    const intact = registry.restore(checkpoint, stored.events.slice(floor), floor, session.header, 0)
-    assert.deepEqual(intact.checkpoint.ptcPlusSessionLog.val, refolded)
+    const restore = async candidate => {
+      rows = candidate
+      const data = await ctx.sessionData.open(session.id, { mode: 'read' })
+      return data.getState(projection.key).value
+    }
+    const restored = await restore({})
+    assert.deepEqual(await restore(checkpoint), restored)
+    // A read open closes an interrupted turn in memory. The stored log
+    // still ends inside that turn, with its current run available.
+    const refolded = stored.events.reduce((state, event) => projection.apply(state, event), projection.init())
     const view = projectSessionLog({ session }, { callId: 'edit', callSeq: edit.call.seq }, refolded)
+    const reopened = projectSessionLog({ session }, { callId: 'edit', callSeq: edit.call.seq }, restored)
+    assert.equal(reopened.latestRun, undefined)
+    assert.deepEqual(reopened.requestedEditTarget, view.requestedEditTarget)
     assert.deepEqual(view.requestedEditTarget, { callSeq: newer.call.seq, source: 'let newer = 2; throw Error("failed")' })
     assert.equal(view.latestRun.index, newer.result.seq)
     assert.equal(view.lastSuccessfulRunIndex, journaled ? older.result.seq : undefined)
@@ -222,7 +235,8 @@ test('persisted settlement chronology rejects damaged shortcuts and preserves or
     const damaged = JSON.parse(JSON.stringify(checkpoint))
     damaged.ptcPlusSessionLog.val.timeline.latestRun.index = 99
     damaged.ptcPlusSessionLog.val.timeline.editableRun.index = 99
-    assert.throws(() => registry.restore(damaged, stored.events.slice(floor), floor, session.header, 0), /timeline checkpoint/)
+    assert.throws(() => projection.stateSchema.parse(damaged.ptcPlusSessionLog.val), /timeline checkpoint/)
+    assert.deepEqual(await restore(damaged), restored)
     assert.equal(damaged.ptcPlusSessionLog.seq, older.result.seq)
     for (const version of [1, 2, 3, 4, 5, 6, 7]) {
       const obsolete = JSON.parse(JSON.stringify(damaged))
@@ -231,10 +245,7 @@ test('persisted settlement chronology rejects damaged shortcuts and preserves or
       if (version === 1) for (const [, settlement] of Object.values(obsolete.ptcPlusSessionLog.val.timeline.settledResultsByEventSeq)) {
         delete settlement.publication
       }
-      assert.equal(registry.restoreFloor(obsolete), 0)
-      assert.throws(() => registry.restore(obsolete, stored.events.slice(floor), floor, session.header, 0),
-        /version-mismatched.*re-read from seq 0/)
-      assert.deepEqual(registry.restore(obsolete, stored.events, 0, session.header, 0).checkpoint.ptcPlusSessionLog.val, refolded)
+      assert.deepEqual(await restore(obsolete), restored)
     }
     for (let cut = 0; cut <= stored.events.length; cut += 1) {
       let value = projection.init()

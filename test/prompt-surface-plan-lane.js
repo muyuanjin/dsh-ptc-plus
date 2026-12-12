@@ -1,5 +1,5 @@
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { Session } from './host-session-fixture.js'
 import {
   capabilityPlanText, capabilityPlanTextFromMessage, createCapabilityEnvironment,
 } from '../internal/capability-environment.js'

@@ -1,4 +1,5 @@
 import { attachPtcExecutor } from './tool-executor-fixture.js'
+import { hostProgramToolSchemas, projectHostToolSchema } from '../internal/host-tool-sdk.js'
 import { createFixtureExecutionProvider } from './host-fixture.js'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -55,8 +56,8 @@ async function publicModelToolSchemas(assembly) {
       // reaches the model as that executor's projection rather than as a registration.
       if (definition.name !== 'run_code') scope.ctx.effect(() => scope.ctx.tools.register(definition))
     }
-    const transport = ctx.tools.selectExecutor(agent).describe(ctx.tools.definitions(agent)).schemas
-    return [...ctx.tools.schemas(agent), ...transport]
+    const transport = ctx.tools.getAll(agent).map(projectHostToolSchema)
+    return [...hostProgramToolSchemas(ctx.tools, agent), ...transport]
   })
 }
 
@@ -128,7 +129,7 @@ test('public scoped model schemas retain fields and detach parameters from defin
     output: { schema: { type: 'string' }, render: () => [] } }
   const registered = () => withModelSchemaHost(async (ctx, agent, scope) => {
     scope.ctx.effect(() => scope.ctx.tools.register(definition))
-    return ctx.tools.schemas(agent)
+    return hostProgramToolSchemas(ctx.tools, agent)
   })
   const first = await registered()
   const recorded = first.find(tool => tool.name === 'schemas_probe')

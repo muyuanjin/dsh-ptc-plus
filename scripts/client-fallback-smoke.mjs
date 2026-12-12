@@ -6,6 +6,7 @@ import { join } from 'node:path'
 // Screenshots are diagnostic output; the old absolute G:\Temp paths broke CI.
 const screenshotDir = join(tmpdir(), 'dsh-ptc-plus-visual')
 await mkdir(screenshotDir, { recursive: true })
+import { browserClientModules } from './client-test.config.mjs'
 import { build } from 'esbuild'
 import { browserConcurrency, runBrowserCases, selectBrowserCases } from './browser-case-runner.mjs'
 import { parseArgs } from 'node:util'
@@ -52,7 +53,7 @@ if (values.list) {
     import * as React from 'react';
     import {createRoot} from 'react-dom/client';
     import {createPortal} from 'react-dom';
-    import {Menu as NativeMenu,Modal as NativeModal} from '@deepseek-ai/dsh-client-ui-primitives';
+    import {Menu as NativeMenu,Modal as NativeModal} from '@deepseek-ai/dsh-client-ui-primitives/client';
     import {createActionButton,resolvePrimitives} from './src/client-primitives.js';
     import {installStyles} from './src/client-styles.js';
     import {createCatalogOwner} from './src/client-catalog.js';
@@ -243,6 +244,7 @@ if (values.list) {
     window.disposeFixture=()=>{root.unmount();catalogOwner.dispose()};
   ` },
     bundle: true, platform: 'browser', format: 'iife', write: false, outfile: 'menu-fixture.js',
+    plugins: [browserClientModules],
     loader: { '.svg': 'dataurl', '.png': 'dataurl', '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl' },
     define: { __PTC_PLUS_CLIENT_MODULE_ID__: JSON.stringify('dsh-ptc-plus'), 'process.env.NODE_ENV': JSON.stringify('production') },
   })
@@ -250,7 +252,7 @@ if (values.list) {
     stdin: { resolveDir: process.cwd(), sourcefile: 'button-fixture.js', contents: `
     import * as React from 'react';
     import {createRoot} from 'react-dom/client';
-    import {Button,DisclosureRow,Modal as NativeModal} from '@deepseek-ai/dsh-client-ui-primitives';
+    import {Button,DisclosureRow,Modal as NativeModal} from '@deepseek-ai/dsh-client-ui-primitives/client';
     import {createPortal} from 'react-dom';
     import {createActionButton,resolvePrimitives} from './src/client-primitives.js';
     import {createAuthoringView} from './src/client-authoring-view.js';
@@ -320,6 +322,7 @@ if (values.list) {
     render();
   ` },
     bundle: true, platform: 'browser', format: 'iife', write: false, outfile: 'button-fixture.js',
+    plugins: [browserClientModules],
     loader: { '.svg': 'dataurl', '.png': 'dataurl', '.woff2': 'dataurl', '.woff': 'dataurl', '.ttf': 'dataurl' },
     define: { 'process.env.NODE_ENV': JSON.stringify('production') },
   })

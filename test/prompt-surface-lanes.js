@@ -31,7 +31,7 @@ export const LANES = Object.freeze({
       // The host renders this section, and the tool executor that owns the renderer states
       // the program SDK in its own words. The plugin's appended segment is hashed separately
       // below and did not change, so the delivered difference belongs to the host's text.
-      'tools:sdk': 'ce2023b637c389bf7447a71751d166f46af240e8c58bd936dbea1ad189730374',
+      'tools:sdk': '484015e1b8bfa5950e000a1a7cd32277090c0e5829c961d987cc0ca1b34c2fa6',
       'tools:sdk#capability-appendix': '1b2937bb8ceccccf66d476c815c3d191402782db67212d21ebda0a4a3a2b9201',
       run_code: '8910d1ca110c66719c28729a09d09c9b3cdf402c2583339e49bcc6f1dc1de810',
     }),

@@ -1,4 +1,5 @@
-import * as ptcExecutor from '@deepseek-ai/dsh-tool-executor-ptc'
+import * as ptcRoot from '../internal/ptc-root-adapter.js'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import * as sessionPersistenceJsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { attachNativeExecutor, attachPtcExecutor, runTool } from './tool-executor-fixture.js'
 import { provideSandboxPolicyFixture, provideWorkingDirectoryFixture } from './host-service-fixture.js'
@@ -19,7 +20,7 @@ import { createMcpToolDefinition } from '@deepseek-ai/dsh-mcp-client'
 import { McpResourceRuntime } from '@deepseek-ai/dsh-mcp-resources'
 import { TextRetainer } from '@deepseek-ai/dsh-output-retention'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session, SessionStore, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { PersistedSessionDataService, Session, SessionStore, SESSION_FORMAT_VERSION } from './host-session-fixture.js'
 import { SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SkillRegistry } from '@deepseek-ai/dsh-skill'
@@ -38,7 +39,7 @@ import { CapabilityStatisticsStore } from '../internal/capability-statistics-sto
 import { readCapabilityCommandReceipt } from '../internal/capability-command-receipt.js'
 import { CAPABILITY_PLAN_FORM, createCapabilityEnvironment } from '../internal/capability-environment.js'
 import { CAPABILITY_SELECTION_SCHEMA, capabilitySelectionMessage } from '../internal/capability-selection.js'
-import { hostTransportDefinition } from '../internal/host-tool-sdk.js'
+import { hostProgramToolDefinitions, hostTransportDefinition } from '../internal/host-tool-sdk.js'
 
 const signal = () => new AbortController().signal
 const session = (id, parentSession) => Session.create(id, [], {
@@ -46,16 +47,39 @@ const session = (id, parentSession) => Session.create(id, [], {
   ...(parentSession === undefined ? {} : { parentSession, origin: 'subagent', delegationDepth: 1 }),
 })
 const text = assembly => assembly.sections.map(section => section.text).join('\n')
+
+// A request retains the original system message and subsequent named updates.
+function effectiveSystemText(request) {
+  const sections = new Map()
+  for (const message of request.messages) {
+    if (message.role !== 'system') continue
+    const { source, content } = message
+    if (source.reset) sections.clear()
+    for (const section of source.sections) {
+      if (section.state === 'retired') sections.delete(section.name)
+      else sections.set(section.name, content[section.contentIndex]?.text ?? '')
+    }
+  }
+  return [...sections.values()].join('\n')
+}
 const echo = name => defineTool({
   name, description: `Complete owner description for ${name}.`, parameters: {},
   output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
   async execute() { return name },
 })
 
-function host(t, mode = 'native', run = async () => ({ logs: [], value: null })) {
+function includeScopedTool(ctx, tool, active) {
+  const visible = scope => scope === undefined || active()
+  ctx.effect(() => ctx.tools.include({
+    get: (name, scope) => name === tool.name && visible(scope) ? tool : undefined,
+    getAll: scope => visible(scope) ? [tool] : [],
+  }))
+}
+
+function host(t, mode = 'native', run = async () => ({ output: [], value: null })) {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false,
-    personaPrefix: '', personaSuffix: '' })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false,
+    personaPrefix: '', personaSuffix: '' }))
   // run_code resolves the session's working directory before it executes.
   if (ctx.get('workingDirectory') === undefined) provideWorkingDirectoryFixture(ctx)
   ctx.effect(() => ctx.provide('ptcRuntime', createFixtureExecutionProvider({
@@ -139,7 +163,8 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
     await ctx.plugin(sessionPersistenceJsonl, { root: join(root, 'sessions'), compression: 'none' }).await()
     // The executor is a Cordis module plugin: mounting the module runs its own apply, which
     // selects it in a fiber that can see the registry service.
-    await ctx.plugin(ptcExecutor).await()
+    await ctx.plugin(ptcRoot).await()
+    await ctx.plugin(PersistedSessionDataService).await()
     await ctx.plugin(SessionStore).await()
     await ctx.plugin(SessionProjectionRegistry).await()
     await ctx.plugin(AgentRegistry).await()
@@ -165,7 +190,7 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
     ctx.effect(() => ctx.provide('llm', { async prepareCall(config) { return { config, stream, adapterDefaults: {} } }, stream }))
-    await ctx.plugin(AgentLoop, { agents: [] }).await()
+    await ctx.plugin(AgentLoop).await()
     await ctx.plugin(SubagentRuntime).await()
     await ctx.plugin(subagentSpawn).await()
     await ctx.plugin(subagentFork).await()
@@ -253,19 +278,22 @@ test('public restrictions remove inherited tools from schemas and the next PTC b
   const requests = []
   const { ctx, agent } = host(t, 'ptc', async request => {
     requests.push(request)
-    return { logs: [], value: null }
+    return { output: [], value: null }
   })
   ctx.effect(() => ctx.tools.register(echo('inherited_capability')))
-  const before = await ctx.systemPrompt.assemble({ agent, scope: agent, signal: signal() })
+  const before = await ctx.systemPrompt.assemble({ agent, scope: agent, signal: signal(),
+    toolStep: ToolStep.capture(ctx.tools, agent) })
   assert.match(text(before), /inherited_capability/)
   const invoke = id => runTool(ctx, { name: 'run_code', callId: id, arguments: {
     code: 'return null', description: 'Probe published bindings',
   }, agent, signal: signal() })
-  assert.equal((await invoke('before-restriction')).isError, false)
+  const initial = await invoke('before-restriction')
+  assert.equal(initial.isError, false, JSON.stringify(initial.content))
   ctx.effect(() => agent.ctx.tools.restrict({ deny: ['inherited_capability'] }))
   assert.equal(ctx.tools.get('inherited_capability', agent), undefined)
-  assert.equal(ctx.tools.schemas(agent).some(schema => schema.name === 'inherited_capability'), false)
-  assert.doesNotMatch(text(await ctx.systemPrompt.assemble({ agent, scope: agent })), /inherited_capability/)
+  assert.equal(hostProgramToolDefinitions(ctx.tools, agent).some(tool => tool.name === 'inherited_capability'), false)
+  assert.doesNotMatch(text(await ctx.systemPrompt.assemble({ agent, scope: agent,
+    toolStep: ToolStep.capture(ctx.tools, agent) })), /inherited_capability/)
   assert.equal((await invoke('after-restriction')).isError, false)
   assert.equal(Object.hasOwn(requests[0].bindings[0].functions, 'inherited_capability'), true)
   assert.equal(Object.hasOwn(requests[1].bindings[0].functions, 'inherited_capability'), false)
@@ -277,7 +305,9 @@ test('public restrictions cannot remove a tool registered in the viewing scope',
   const { ctx, agent } = host(t)
   ctx.effect(() => ctx.tools.register(echo('inherited_capability')))
   agent.ctx.effect(() => agent.ctx.tools.register(echo('scope_owned_capability')))
-  assert.throws(() => agent.ctx.tools.restrict({ deny: ['scope_owned_capability'] }), /unknown global tool/)
+  assert.throws(() => agent.ctx.tools.restrict({ allow: ['scope_owned_capability'] }), /unknown inherited tool/)
+  agent.ctx.effect(() => agent.ctx.tools.restrict({ deny: ['scope_owned_capability'] }))
+  assert.equal(ctx.tools.get('scope_owned_capability', agent)?.name, 'scope_owned_capability')
   agent.ctx.effect(() => agent.ctx.tools.restrict({ allow: [] }))
   assert.equal(ctx.tools.get('inherited_capability', agent), undefined)
   assert.equal(ctx.tools.get('scope_owned_capability', agent)?.name, 'scope_owned_capability')
@@ -288,20 +318,28 @@ test('public restrictions cannot remove a tool registered in the viewing scope',
 })
 
 test('the public prompt waterfall replaces the full SDK while preserving host dispatch', async t => {
-  const { ctx, agent } = host(t, 'ptc')
+  const requests = []
+  const { ctx, agent } = host(t, 'ptc', async request => {
+    requests.push(request)
+    return { output: [], value: null }
+  })
   ctx.effect(() => ctx.tools.register(echo('on_demand_capability')))
-  const original = await ctx.systemPrompt.assemble({ agent, scope: agent })
+  const assemble = () => ctx.systemPrompt.assemble({ agent, scope: agent, toolStep: ToolStep.capture(ctx.tools, agent) })
+  const original = await assemble()
   assert.match(text(original), /on_demand_capability/)
   ctx.on('system-prompt/assemble', async (_assembly, _context, next) => {
     const assembled = await next()
     return { ...assembled, sections: assembled.sections.map(section => section.name === 'tools:sdk'
       ? { ...section, text: 'Fixed bootstrap. Consult the source-backed session catalog.' } : section) }
   })
-  const projected = await ctx.systemPrompt.assemble({ agent, scope: agent })
+  const projected = await assemble()
   assert.doesNotMatch(text(projected), /on_demand_capability/)
   assert.deepEqual(projected.tools, original.tools)
-  assert.equal(ctx.tools.get('on_demand_capability', agent)?.name, 'on_demand_capability')
-  assert.equal(text(await ctx.systemPrompt.assemble({ agent, scope: agent })), text(projected))
+  const result = await runTool(ctx, { name: 'run_code', callId: 'projected-sdk', agent, signal: signal(),
+    arguments: { code: 'return null', description: 'Check projected SDK bindings' } })
+  assert.equal(result.isError, false, JSON.stringify(result.content))
+  assert.equal(typeof requests[0].bindings[0].functions.on_demand_capability, 'function')
+  assert.equal(text(await assemble()), text(projected))
 })
 
 test('hiding the shared skill loader leaves explicit user skill injection available', async t => {
@@ -348,7 +386,7 @@ test('MCP tools use registry restrictions but resource providers retain separate
   assert.equal(result.value.method, 'resources/read')
   assert.equal(calls, 1)
   agent.ctx.effect(() => agent.ctx.tools.restrict({ deny: ['read_mcp_resource', 'list_mcp_resource_templates'] }))
-  assert.equal(ctx.tools.schemas(agent).some(schema => /mcp_resource/.test(schema.name)), false)
+  assert.equal(ctx.tools.getAll(agent).some(schema => /mcp_resource/.test(schema.name)), false)
   assert.match(text(await ctx.systemPrompt.assemble({ scope: agent, agent })), /"probe"/,
     'The resource server prompt is owned by the provider registry, not tool visibility.')
 })
@@ -373,9 +411,11 @@ test('PTC Plus starts a model turn with empty tool and MCP instructions', async 
   const { ctx } = host(t, 'ptc')
   new AgentRegistry(ctx)
   new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
   // The registry registers its turn-boundary projection in Service.init, and an agent
   // turn reads it; the projection owner above must exist before that init settles.
+  await settleService(ctx.systemPrompt)
   await settleService(ctx.agents)
   await ctx.plugin(SessionQueryEngine).await()
   ctx.effect(() => ctx.tools.register(echo('mcp__docs__probe')))
@@ -391,7 +431,7 @@ test('PTC Plus starts a model turn with empty tool and MCP instructions', async 
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
   ctx.effect(() => ctx.provide('llm', { async prepareCall(config) { return { config, stream, adapterDefaults: {} } }, stream }))
-  await ctx.plugin(AgentLoop, { agents: [] }).await()
+  await ctx.plugin(AgentLoop).await()
   await ctx.plugin(ptcPlus, { userBindingsEnabled: false, cordisToolsEnabled: false, capabilityManagementEnabled: true,
     capabilityOverrides: '{"tools.mcp__docs__probe":"full"}',
     capabilityStatistics: '{"enabled":false,"windowSize":10,"minimumSamples":1,"fullThreshold":0.5}' }).await()
@@ -425,7 +465,9 @@ test('a real step admits one capability set and every model-visible projection s
   const { ctx } = host(t, 'ptc')
   new AgentRegistry(ctx)
   new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
+  await settleService(ctx.systemPrompt)
   await settleService(ctx.agents)
   await ctx.plugin(SessionQueryEngine).await()
   // `withheld_capability` is registered and in the registered-definitions view, but the
@@ -433,7 +475,7 @@ test('a real step admits one capability set and every model-visible projection s
   // registry view and the admission is what the declaration must not paper over.
   let activated = false
   ctx.effect(() => ctx.tools.register(echo('kept_capability')))
-  ctx.effect(() => ctx.tools.register(echo('withheld_capability'), { when: () => activated }))
+  includeScopedTool(ctx, echo('withheld_capability'), () => activated)
   ctx.effect(() => ctx.systemPrompt.section({ name: 'tool:kept_capability', order: 10, text: 'Kept guidance.' }))
   // The program reads the two surfaces a cell really has: the `tools` members it can call
   // and the metadata `capabilities.tree()` really states.
@@ -461,7 +503,7 @@ test('a real step admits one capability set and every model-visible projection s
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
   ctx.effect(() => ctx.provide('llm', { async prepareCall(config) { return { config, stream, adapterDefaults: {} } }, stream }))
-  await ctx.plugin(AgentLoop, { agents: [] }).await()
+  await ctx.plugin(AgentLoop).await()
   await ctx.plugin(ptcPlus, { userBindingsEnabled: false, cordisToolsEnabled: false, capabilityManagementEnabled: true,
     // Both definitions keep the Host's own presentation, which is the disclosure the
     // reported session used: the declaration keeps their Host signatures instead of
@@ -477,7 +519,7 @@ test('a real step admits one capability set and every model-visible projection s
   const hostDeclarations = []
   ctx.on('system-prompt/assemble', async (assembly, context, next) => {
     const host = await next()
-    if (context?.toolSet !== undefined) {
+    if (context?.toolStep !== undefined) {
       hostDeclarations.push(named(sdkNames(host.sections.find(section => section.name === 'tools:sdk')?.text ?? '')))
     }
     return host
@@ -502,8 +544,7 @@ test('a real step admits one capability set and every model-visible projection s
   const readProbe = () => JSON.parse(agent.session.snapshotEvents().filter(event => event.type === 'tool/result')
     .at(-1).data.message.content.map(block => block.text).join(''))
   /** The system text the model reads on one request, section by section. */
-  const systemText = index => (requests[index].messages.find(message => message.role === 'system')?.content ?? [])
-    .map(block => block.text ?? '').join('\n')
+  const systemText = index => effectiveSystemText(requests[index])
   /** What one step states on each of the three surfaces. */
   const stated = step => ({
     declared: named(sdkNames(systemText(step * 2))),
@@ -517,7 +558,7 @@ test('a real step admits one capability set and every model-visible projection s
   assert.deepEqual(errors, [])
   // The registry view still names the withheld definition: the equality below is a claim
   // about the admission, not about a registry that happened to be small.
-  assert.equal(ctx.tools.schemas(agent).some(schema => schema.name === 'withheld_capability'), true,
+  assert.equal(hostProgramToolDefinitions(ctx.tools).some(tool => tool.name === 'withheld_capability'), true,
     'the registered-definitions view names the definition no step delivers')
   const first = stated(0)
   assert.deepEqual(hostDeclarations[0], new Set(['kept_capability']),
@@ -571,12 +612,14 @@ test('the guidance section for a definition follows the step admission, not the 
   const { ctx } = host(t, 'ptc')
   new AgentRegistry(ctx)
   new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
+  await settleService(ctx.systemPrompt)
   await settleService(ctx.agents)
   await ctx.plugin(SessionQueryEngine).await()
   let activated = false
   ctx.effect(() => ctx.tools.register(echo('always_capability')))
-  ctx.effect(() => ctx.tools.register(echo('withheld_capability'), { when: () => activated }))
+  includeScopedTool(ctx, echo('withheld_capability'), () => activated)
   ctx.effect(() => ctx.systemPrompt.section({ name: 'tool:always_capability', order: 10, text: 'Always guidance.' }))
   ctx.effect(() => ctx.systemPrompt.section({ name: 'tool:withheld_capability', order: 11, text: 'Withheld guidance.' }))
   const requests = []
@@ -596,7 +639,7 @@ test('the guidance section for a definition follows the step admission, not the 
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
   ctx.effect(() => ctx.provide('llm', { async prepareCall(config) { return { config, stream, adapterDefaults: {} } }, stream }))
-  await ctx.plugin(AgentLoop, { agents: [] }).await()
+  await ctx.plugin(AgentLoop).await()
   await ctx.plugin(ptcPlus, { userBindingsEnabled: false, cordisToolsEnabled: false, capabilityManagementEnabled: true,
     capabilityPolicy: JSON.stringify({ schema: 'ptc-capability-policy/v1',
       defaults: { availability: 'enabled', disclosure: 'host' }, categories: {}, mcpServers: {},
@@ -612,8 +655,7 @@ test('the guidance section for a definition follows the step admission, not the 
     await agent.whenIdle()
   }
   /** The system text the model reads on one request. */
-  const systemText = index => (requests[index].messages.find(message => message.role === 'system')?.content ?? [])
-    .map(block => block.text ?? '').join('\n')
+  const systemText = index => effectiveSystemText(requests[index])
   /** The members a rendered `tools:sdk` block declares, one entry per top-level member. */
   const sdkNames = value => new Set([...value.matchAll(/^ {2}([A-Za-z_$][A-Za-z0-9_$]*):/gmu)].map(match => match[1]))
   const transports = new Set(['run_code', 'edit_run_code'])
@@ -621,7 +663,7 @@ test('the guidance section for a definition follows the step admission, not the 
   await turn('first')
   assert.deepEqual(errors, [])
   // The registry still carries the definition; the step does not deliver it.
-  assert.equal(ctx.tools.schemas(agent).some(schema => schema.name === 'withheld_capability'), true,
+  assert.equal(hostProgramToolDefinitions(ctx.tools).some(tool => tool.name === 'withheld_capability'), true,
     'the registered-definitions view names the definition this step withholds')
   // Both steps of the turn, because the observation of the registry narrows and widens between
   // them: a later step must not state guidance the earlier step's admission withdrew.
@@ -658,12 +700,14 @@ test('the resource server directory states the operations the step delivers, not
   const { ctx } = host(t, 'ptc')
   new AgentRegistry(ctx)
   new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
+  await settleService(ctx.systemPrompt)
   await settleService(ctx.agents)
   await ctx.plugin(SessionQueryEngine).await()
   const operations = ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']
   let activated = true
-  for (const name of operations) ctx.effect(() => ctx.tools.register(echo(name), { when: () => activated }))
+  for (const name of operations) includeScopedTool(ctx, echo(name), () => activated)
   ctx.effect(() => ctx.systemPrompt.section({ name: 'mcp-resource-servers', order: 20, interpolate: false,
     text: '## MCP resource servers\n\nUse list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource '
       + 'with one of these names as the server argument: ["probe"].' }))
@@ -685,7 +729,7 @@ test('the resource server directory states the operations the step delivers, not
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
   ctx.effect(() => ctx.provide('llm', { async prepareCall(config) { return { config, stream, adapterDefaults: {} } }, stream }))
-  await ctx.plugin(AgentLoop, { agents: [] }).await()
+  await ctx.plugin(AgentLoop).await()
   await ctx.plugin(ptcPlus, { userBindingsEnabled: false, cordisToolsEnabled: false, capabilityManagementEnabled: true,
     capabilityPolicy: JSON.stringify({ schema: 'ptc-capability-policy/v1',
       defaults: { availability: 'enabled', disclosure: 'host' }, categories: {}, mcpServers: {}, items: {},
@@ -699,8 +743,7 @@ test('the resource server directory states the operations the step delivers, not
     agent.send(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: value }] }), 'next-turn', true)
     await agent.whenIdle()
   }
-  const systemText = index => (requests[index].messages.find(message => message.role === 'system')?.content ?? [])
-    .map(block => block.text ?? '').join('\n')
+  const systemText = index => effectiveSystemText(requests[index])
   const sdkNames = value => new Set([...value.matchAll(/^ {2}([A-Za-z_$][A-Za-z0-9_$]*):/gmu)].map(match => match[1]))
   const declares = index => [...sdkNames(systemText(index))].some(name => operations.includes(name))
   const planEntries = () => agent.session.snapshotEvents().filter(event => event.data?.source?.form === 'capability-plan')
@@ -716,7 +759,7 @@ test('the resource server directory states the operations the step delivers, not
   activated = false
   await turn('second')
   assert.deepEqual(errors, [])
-  assert.equal(ctx.tools.schemas(agent).some(schema => operations.includes(schema.name)), true,
+  assert.equal(hostProgramToolDefinitions(ctx.tools).some(tool => operations.includes(tool.name)), true,
     'the registered-definitions view still names the operations this step withholds')
   assert.equal(planEntries().includes('mcp.probe'), true,
     'the composition this session recorded still states the server row')
@@ -748,7 +791,9 @@ test('a recorded server closure withdraws the rows, the guidance and the directo
   const { ctx } = host(t, 'ptc')
   new AgentRegistry(ctx)
   new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
+  await settleService(ctx.systemPrompt)
   await settleService(ctx.agents)
   await ctx.plugin(SessionQueryEngine).await()
   ctx.effect(() => ctx.tools.register(createMcpToolDefinition(ctx, {
@@ -788,7 +833,7 @@ test('a recorded server closure withdraws the rows, the guidance and the directo
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
   ctx.effect(() => ctx.provide('llm', { async prepareCall(config) { return { config, stream, adapterDefaults: {} } }, stream }))
-  await ctx.plugin(AgentLoop, { agents: [] }).await()
+  await ctx.plugin(AgentLoop).await()
   await ctx.plugin(ptcPlus, { userBindingsEnabled: false, cordisToolsEnabled: false, capabilityManagementEnabled: true,
     capabilityPolicy: JSON.stringify({ schema: 'ptc-capability-policy/v1',
       defaults: { availability: 'enabled', disclosure: 'host' }, categories: {}, mcpServers: {}, items: {},
@@ -802,8 +847,7 @@ test('a recorded server closure withdraws the rows, the guidance and the directo
     agent.send(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: value }] }), 'next-turn', true)
     await agent.whenIdle()
   }
-  const systemText = index => (requests[index].messages.find(message => message.role === 'system')?.content ?? [])
-    .map(block => block.text ?? '').join('\n')
+  const systemText = index => effectiveSystemText(requests[index])
   const sdkNames = value => new Set([...value.matchAll(/^ {2}([A-Za-z_$][A-Za-z0-9_$]*):/gmu)].map(match => match[1]))
   const transports = new Set(['run_code', 'edit_run_code'])
   const named = names => new Set([...names].filter(name => !transports.has(name)))
@@ -837,7 +881,7 @@ test('a recorded server closure withdraws the rows, the guidance and the directo
   await turn('second')
   probes.push(readProbe())
   assert.deepEqual(errors, [])
-  assert.equal(ctx.tools.schemas(agent).some(schema => schema.name === 'mcp__probe__read'), true,
+  assert.equal(hostProgramToolDefinitions(ctx.tools, agent).some(tool => tool.name === 'mcp__probe__read'), true,
     'the registered-definitions view still names the member this session closed')
   const after = stated(2, probes[1])
   assert.equal(after.declared.has('mcp__probe__read'), false,
@@ -867,15 +911,17 @@ test('capability commands advertise refresh input and apply through the public h
   new CommandRuntime(ctx)
   new AgentRegistry(ctx)
   new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
   // A registry publishes its service when constructed, but registers the turn-boundary
   // projection every agent turn reads in its own init. Constructing it here keeps it
   // visible to the plugins mounted below; settling the init makes it usable.
+  await settleService(ctx.systemPrompt)
   await settleService(ctx.agents)
   await ctx.plugin(SessionQueryEngine).await()
   let requests = 0
   ctx.provide('llm', { stream() { requests++; throw new Error('Human commands must not request a model') } })
-  await ctx.plugin(AgentLoop, { agents: [] }).await()
+  await ctx.plugin(AgentLoop).await()
   await ctx.plugin(ptcPlus, { userBindingsEnabled: false, cordisToolsEnabled: false, capabilityManagementEnabled: true,
     capabilityStatistics: '{"enabled":false,"windowSize":10,"minimumSamples":1,"fullThreshold":0.5}' }).await()
   const owner = await ctx.agents.create({ sessionId: 'human-capability-refresh', meta: { cwd: process.cwd() },
@@ -891,7 +937,7 @@ test('capability commands advertise refresh input and apply through the public h
   })
   const modules = new Map(await Promise.all(['@deepseek-ai/cordis', '@deepseek-ai/dsh-client-store', 'react', 'react/jsx-runtime']
     .map(async name => [name, await import(name)])))
-  const { CommandUiRuntime } = definition.factory(name => name === '@deepseek-ai/dsh-client-ui-primitives' ? {} : modules.get(name))
+  const { CommandUiRuntime } = definition.factory(name => name === '@deepseek-ai/dsh-client-ui-primitives/client' ? {} : modules.get(name))
   const ui = new Context()
   t.after(() => ui.fiber.dispose())
   ui.provide('locale', { bind: () => key => key })
@@ -935,15 +981,17 @@ for (const [config, state] of [
   new CommandRuntime(ctx)
   new AgentRegistry(ctx)
   new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
   // A registry publishes its service when constructed, but registers the turn-boundary
   // projection every agent turn reads in its own init. Constructing it here keeps it
   // visible to the plugins mounted below; settling the init makes it usable.
+  await settleService(ctx.systemPrompt)
   await settleService(ctx.agents)
   await ctx.plugin(SessionQueryEngine).await()
   let requests = 0
   ctx.provide('llm', { stream() { requests++; throw new Error('Human commands must not request a model') } })
-  await ctx.plugin(AgentLoop, { agents: [] }).await()
+  await ctx.plugin(AgentLoop).await()
   await ctx.plugin(ptcPlus, { userBindingsEnabled: false, cordisToolsEnabled: false, ...config,
     capabilityStatistics: '{"enabled":false,"windowSize":10,"minimumSamples":1,"fullThreshold":0.5}' }).await()
   const owner = await ctx.agents.create({ sessionId: `human-refresh-off-${state}`, meta: { cwd: process.cwd() },
@@ -970,14 +1018,16 @@ test('the public agent factory provides real ownership and durable non-waking ma
   const { ctx } = host(t)
   new AgentRegistry(ctx)
   new SessionStore(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
   // The registry registers its turn-boundary projection in Service.init, and an agent
   // turn reads it; the projection owner above must exist before that init settles.
+  await settleService(ctx.systemPrompt)
   await settleService(ctx.agents)
   await ctx.plugin(SessionQueryEngine).await()
   let requests = 0
   ctx.provide('llm', { stream() { requests += 1; throw new Error('This probe must never request a model.') } })
-  await ctx.plugin(AgentLoop, { agents: [] }).await()
+  await ctx.plugin(AgentLoop).await()
   const parent = await ctx.agents.create({ sessionId: 'actual-root', meta: { cwd: process.cwd() },
     agentOptions: { provider: 'fixture', model: 'fixture' } })
   t.after(() => parent.dispose())
@@ -998,8 +1048,10 @@ test('the public agent factory provides real ownership and durable non-waking ma
   assert.equal(parent.agent.inbox.nextStep[0].id, notice.id)
   assert.equal(parent.agent.session.deriveMessages().length, 0,
     'Pending durable inbox context has not yet entered the accepted model surface.')
-  const restored = Session.create(parent.agent.id, parent.agent.session.snapshotEvents(), parent.agent.session.header)
-  assert.equal(ctx.sessionProjections.stateOf(restored, 'inbox')['next-step'][0].id, notice.id)
+  const restored = await ctx.sessionData.create(parent.agent.session.header, {
+    seed: parent.agent.session.snapshotEvents(),
+  })
+  assert.equal(restored.getState('inbox').value.queues['next-step'][0].id, notice.id)
   await parent.dispose()
   assert.equal(ctx.agents.get(child.agent.id), undefined, 'disposing the parent releases the child created in its context')
 })
@@ -1048,6 +1100,7 @@ test('session catalog reports a globally enabled binding entry as a v2 row throu
   const { ctx } = host(t, 'ptc')
   new CommandRuntime(ctx)
   new AgentRegistry(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
   ctx.agents.list = () => []
   // The session is cold, so its supply is the plan its log holds; this test states the
@@ -1086,6 +1139,7 @@ test('the session catalogue and /capabilities list state the same ids for a sess
   const plan = await recordedPlanMessage(t, { sessionId, schemas: ['probe', 'preset_only'] })
   const { ctx } = host(t, 'ptc')
   new AgentRegistry(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
   ctx.agents.list = () => []
   ctx.provide('sessionQuery', { observeSession: async () => ({ header: session.header, cursor: 0,
@@ -1128,6 +1182,7 @@ test('the session catalogue and /capabilities list state the same dimensions for
     choices: { 'tools.probe': { disclosure: 'full' } } }) }]
   const { ctx } = host(t, 'ptc')
   new AgentRegistry(ctx)
+  new PersistedSessionDataService(ctx)
   new SessionProjectionRegistry(ctx)
   ctx.agents.list = () => []
   ctx.provide('sessionQuery', { observeSession: async () => ({ header: session.header, cursor: events.length, events,

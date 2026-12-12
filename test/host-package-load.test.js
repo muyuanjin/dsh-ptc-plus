@@ -31,12 +31,12 @@ test('an installed host package that fails to initialise is reported, not skippe
   // plugin resolved itself rather than on a dependency of it.
   const hooks = registerHooks({
     resolve(specifier, context, next) {
-      return specifier === '@deepseek-ai/dsh-tool-executor-ptc'
+      return specifier === '@deepseek-ai/dsh-tool-registry-ptc'
         ? { url: brokenUrl, shortCircuit: true }
         : next(specifier, context)
     },
   })
   t.after(() => hooks.deregister())
   await assert.rejects(() => import('../internal/host-tool-sdk.js'),
-    /ptc-plus: host package @deepseek-ai\/dsh-tool-executor-ptc failed to load: installed host package is not loadable/u)
+    /ptc-plus: host package @deepseek-ai\/dsh-tool-registry-ptc failed to load: installed host package is not loadable/u)
 })

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { Session } from '../host-session-fixture.js'
 import { createCapabilityEnvironment } from '../../internal/capability-environment.js'
 
 const config = { capabilityManagementEnabled: true, capabilityBaseline: '[]', capabilityOverrides: '{}',

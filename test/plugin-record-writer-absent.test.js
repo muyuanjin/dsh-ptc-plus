@@ -11,9 +11,10 @@ import test, { mock } from 'node:test'
  * The mock has to exist before the modules that bind the writer are loaded, which is why
  * this file imports them dynamically.
  */
-const sessionModule = await import('@deepseek-ai/dsh-session')
+const { Session } = await import('./host-session-fixture.js')
+const sessionModule = await import('@deepseek-ai/dsh-session-store')
 const { default: sessionDefault, ...sessionExports } = sessionModule
-mock.module('@deepseek-ai/dsh-session', { defaultExport: sessionDefault,
+mock.module('@deepseek-ai/dsh-session-store', { defaultExport: sessionDefault,
   namedExports: { ...sessionExports, appendPluginRecord: undefined } })
 const { createSystemMessage } = await import('@deepseek-ai/dsh-llm')
 const { createCapabilityEnvironment } = await import('../internal/capability-environment.js')
@@ -44,7 +45,7 @@ function injectedAgentContext(services) {
 }
 
 test('a session capability choice reports a host that publishes no plugin-record writer', async t => {
-  const session = sessionModule.Session.create('record-writer-absent-choice')
+  const session = Session.create('record-writer-absent-choice')
   const agent = { id: 'record-writer-absent-agent', session, signal: new AbortController().signal }
   const env = createCapabilityEnvironment({ ctx: {}, config: config(), toolSchemasForAgent: () => [],
     sessionHistoryForAgent: historyOf(agent) })
@@ -57,7 +58,7 @@ test('a session capability choice reports a host that publishes no plugin-record
 
 test('a binding adoption decision reports a host that publishes no plugin-record writer', async t => {
   let command
-  const session = sessionModule.Session.create('record-writer-absent-adoption')
+  const session = Session.create('record-writer-absent-adoption')
   session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('Host system') }, { surfaceOp: 'append' })
   const agent = { id: 'record-writer-absent-adoption-agent', session,
     ctx: injectedAgentContext({ commands: { register(definition) { command = definition; return () => {} } },

@@ -8,7 +8,7 @@ import {
   createCapabilityEnvironment,
 } from '../internal/capability-environment.js'
 import { createSystemMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { Session } from './host-session-fixture.js'
 import { createCapabilityPlan } from '../internal/capability-plan.js'
 import { LANES } from './prompt-surface-lanes.js'
 import { PROMPT_SURFACE_COMPOSERS } from './prompt-surface-composers.js'

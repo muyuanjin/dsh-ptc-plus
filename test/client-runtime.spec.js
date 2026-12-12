@@ -2,14 +2,14 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { CAPABILITY_DISCLOSURES, CAPABILITY_POLICY_DEFAULT, capabilityPolicyForConfig } from '../internal/capability-policy.js'
 import { PROMPT_ASSETS, PROMPT_TEXT_MAX_SLOT_BYTES } from '../internal/prompt-text.js'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { EditorView } from '@codemirror/view'
 import { act, fireEvent, render, within } from '@testing-library/react'
 import * as React from 'react'
 import { createPortal } from 'react-dom'
-import * as primitives from '@deepseek-ai/dsh-client-ui-primitives'
+import * as primitives from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { ConversationEventRegistry } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { SlotTestRuntime, TestRemote } from '@deepseek-ai/dsh-client-test-runtime'
 import { Context } from '@deepseek-ai/cordis'
@@ -1355,15 +1355,6 @@ test('REPL observations and shared workbench remain separate from session execut
   expect(rpcCalls).toHaveLength(beforeInspect)
   const saveLayout = async (state, element) => {
     if (!process.env.PTC_BINDING_UI_FIXTURE) return
-    const classes = new Map()
-    for (const node of document.querySelectorAll('[class]')) for (const token of node.classList) {
-      const match = /^_([A-Za-z]+)_[a-z0-9]+$/.exec(token)
-      if (match) classes.set(match[1], token)
-    }
-    const css = await Promise.all(['Button.module.css', 'markdown/CodeBlock.module.css', 'Modal.module.css'].map(async name => {
-      const raw = await readFile(resolve('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib', name), 'utf8')
-      return raw.replace(/\.([A-Za-z]+)\b/g, (token, name) => classes.has(name) ? `.${classes.get(name)}` : token)
-    }))
     const editorStyles = [...document.styleSheets].flatMap(sheet => [...sheet.cssRules].map(rule => rule.cssText)).join('\n')
     const snapshot = element.cloneNode(true)
     const controls = element.querySelectorAll('input')
@@ -1374,7 +1365,7 @@ test('REPL observations and shared workbench remain separate from session execut
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>
       :root{font-family:Arial,sans-serif;color:#202124;background:#fff;--dsw-alias-label-primary:#202124;--dsw-alias-label-secondary:#555;--dsw-alias-label-tertiary:#666;--dsw-alias-label-primary-foreground:#fff;--dsw-alias-bg-layer-2:#fff;--dsw-alias-bg-layer-3:#fff;--dsw-alias-border-l2:#e0e1e3;--dsw-alias-border-l3:#bbb;--dsw-alias-border-l4:#ddd;--dsw-alias-button-primary-fill:#242629;--dsw-alias-state-success-primary:#168052;--dsw-alias-markdown-code-block:#f6f7f8;--dsw-alias-interactive-primary:#365bbb;--dsw-alias-bg-mask-1:#0005}
       body{margin:0}button,input,textarea,select{font-family:inherit}*{box-sizing:border-box}
-      ${css.join('\n')}\n${editorStyles}\n${document.getElementById('ptc-plus-client-style').textContent}
+      ${primitives.__testStyles}\n${editorStyles}\n${document.getElementById('ptc-plus-client-style').textContent}
       </style></head><body>${snapshot.outerHTML}</body></html>`
     await mkdir(process.env.PTC_BINDING_UI_FIXTURE, { recursive: true })
     await writeFile(resolve(process.env.PTC_BINDING_UI_FIXTURE, `${state}.html`), html)
@@ -1648,21 +1639,10 @@ test('saved cards retain exact source across remount and locale changes; catalog
   expect(panel().textContent).toContain(entry.source)
   const snapshot = async (name) => {
     if (!process.env.PTC_BINDING_UI_FIXTURE) return
-    const classes = new Map()
-    for (const element of view.container.querySelectorAll('[class]')) {
-      for (const token of element.classList) {
-        const match = /^_([A-Za-z]+)_[a-z0-9]+$/.exec(token)
-        if (match) classes.set(match[1], token)
-      }
-    }
-    const css = await Promise.all(['Button.module.css', 'markdown/CodeBlock.module.css'].map(async name => {
-      const raw = await readFile(resolve('node_modules/@deepseek-ai/dsh-client-ui-primitives/lib', name), 'utf8')
-      return raw.replace(/\.([A-Za-z]+)\b/g, (token, name) => classes.has(name) ? `.${classes.get(name)}` : token)
-    }))
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>
       :root{font-family:Arial,sans-serif;color:#202124;background:#fff;--dsw-alias-label-primary:#202124;--dsw-alias-label-secondary:#555;--dsw-alias-label-tertiary:#666;--dsw-alias-label-primary-foreground:#fff;--dsw-alias-bg-layer-3:#fff;--dsw-alias-border-l3:#bbb;--dsw-alias-border-l4:#ddd;--dsw-alias-button-primary-fill:#242629;--dsw-alias-state-success-primary:#168052;--dsw-alias-markdown-code-block:#f6f7f8}
       body{margin:16px}.fixture{width:min(340px,100%);box-sizing:border-box}.fixture .ptcPlusGlobalPane{border:1px solid #ddd}.fixture .ptcPlusAuthoringDraft{min-width:0}
-      ${document.getElementById('ptc-plus-client-style').textContent}\n${css.join('\n')}
+      ${document.getElementById('ptc-plus-client-style').textContent}\n${primitives.__testStyles}
       </style></head><body><main class="fixture">${view.container.querySelector('.ptcPlusReplCard').outerHTML}${card().outerHTML}</main></body></html>`
     await mkdir(process.env.PTC_BINDING_UI_FIXTURE, { recursive: true })
     await writeFile(resolve(process.env.PTC_BINDING_UI_FIXTURE, `${name}.html`), html)
@@ -4444,7 +4424,7 @@ test.each(['expanded', 'collapsed', 'hidden'].flatMap(visibility => [
   // Blink dispatches focusout while removing a focused subtree; JSDOM omits it.
   const removeChild = Node.prototype.removeChild
   const removal = vi.spyOn(Node.prototype, 'removeChild').mockImplementation(function (child) {
-    if (child.contains(document.activeElement)) fireEvent.focusOut(document.activeElement, { relatedTarget: null })
+    if (child.contains(document.activeElement)) document.activeElement.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
     return removeChild.call(this, child)
   })
   cleanups.push(() => removal.mockRestore())

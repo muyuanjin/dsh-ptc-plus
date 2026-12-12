@@ -1,5 +1,5 @@
 import { attachPtcExecutor } from './tool-executor-fixture.js'
-import { Session, SessionStore } from '@deepseek-ai/dsh-session'
+import { PersistedSessionDataService, Session, SessionStore } from './host-session-fixture.js'
 import { SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
 import * as sessionPersistenceJsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
@@ -160,7 +160,7 @@ test('public Loader startup delegates exact specs and preserves custom original 
 test('actual main plugin disable/re-enable leaves delegation and frozen source intact', async t => {
   const { root, state } = await loaderFixture(t)
   root.provide('agents', { list: () => [] })
-  new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+  new SystemPrompt(root, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(root); attachPtcExecutor(root)
   const config = { enabled: false, userBindingsEnabled: false, cordisToolsEnabled: false }
   const main = root.plugin({ apply: applyMain }, config)
@@ -211,6 +211,7 @@ for (const usedRuntime of [false, true]) test(`whole Host shutdown skips histori
     await rm(directory, { recursive: true, force: true })
   })
   await root.plugin(sessionPersistenceJsonl, { root: directory, compression: 'none' }).await()
+  await root.plugin(PersistedSessionDataService).await()
   await root.plugin(SessionStore).await()
   await root.plugin(SessionQueryEngine).await()
   const persistence = root.get('sessionPersistence')
@@ -221,10 +222,10 @@ for (const usedRuntime of [false, true]) test(`whole Host shutdown skips histori
     await writer.append([event])
     await writer.flush()
   } finally { await writer.close() }
-  new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+  await root.plugin(SessionProjectionRegistry).await()
+  await root.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false }).await()
   new ToolRuntime(root)
   attachPtcExecutor(root)
-  await root.plugin(SessionProjectionRegistry).await()
   await root.plugin(TypertRegistry).await()
   await root.plugin(CommandRuntime).await()
   await root.plugin(AgentRegistry).await()
@@ -242,7 +243,7 @@ for (const usedRuntime of [false, true]) test(`whole Host shutdown skips histori
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
   } } } })
-  await root.plugin(AgentLoop, { agents: [] }).await()
+  await root.plugin(AgentLoop).await()
   await root.loader.create({ id: 'ptc-plus', name: new URL('../index.js', import.meta.url).href,
     config: { cordisToolsEnabled: false } })
   await root.loader.await()
@@ -301,7 +302,7 @@ test('a stateless original never receives execution, however often the setting i
     originalConfig: { tag: 'stateless', programFormat: 'function-body' },
   })
   root.provide('agents', { list: () => [] })
-  new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+  new SystemPrompt(root, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(root); attachPtcExecutor(root)
   const config = { enabled: true, officialReplPriority: true, userBindingsEnabled: false, cordisToolsEnabled: false }
   const main = root.plugin({ apply: applyMain }, config)
@@ -326,7 +327,7 @@ test('a live host reconfiguration keeps execution when only the installed compos
     originalConfig: { tag: 'stateless', programFormat: 'function-body' },
   })
   root.provide('agents', { list: () => [] })
-  new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+  new SystemPrompt(root, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(root); attachPtcExecutor(root)
   const main = root.plugin({ apply: applyMain }, {
     enabled: true, officialReplPriority: true, userBindingsEnabled: false, cordisToolsEnabled: false,
@@ -349,7 +350,7 @@ test('official REPL priority yields execution to the original provider and takes
     originalConfig: { tag: 'official-repl', programFormat: 'repl' },
   })
   root.provide('agents', { list: () => [] })
-  new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+  new SystemPrompt(root, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(root); attachPtcExecutor(root)
   const config = { enabled: true, officialReplPriority: true, userBindingsEnabled: false, cordisToolsEnabled: false }
   const main = root.plugin({ apply: applyMain }, config)
@@ -376,7 +377,7 @@ test('official REPL priority yields execution to the original provider and takes
 test('official REPL priority keeps plugin execution without an official REPL provider', async t => {
   const { root } = await loaderFixture(t, {})
   root.provide('agents', { list: () => [] })
-  new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+  new SystemPrompt(root, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(root); attachPtcExecutor(root)
   const main = root.plugin({ apply: applyMain }, {
     enabled: true, officialReplPriority: true, userBindingsEnabled: false, cordisToolsEnabled: false,
@@ -390,7 +391,7 @@ test('activation validates the current original language after reload in both di
   for (const initialLanguage of ['typescript', 'python']) await t.test(initialLanguage, async t => {
     const { root, originalEntry } = await loaderFixture(t, { originalConfig: { language: initialLanguage } })
     root.provide('agents', { list: () => [] })
-    new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+    new SystemPrompt(root, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
     new ToolRuntime(root); attachPtcExecutor(root)
     const config = { enabled: false, userBindingsEnabled: false, cordisToolsEnabled: false }
     let main = root.plugin({ apply: applyMain }, config)
@@ -424,7 +425,7 @@ test('activation validates the current original language after reload in both di
 test('enabled main follows original language changes without executing a different language in its worker', async t => {
   const { root, originalEntry } = await loaderFixture(t)
   root.provide('agents', { list: () => [] })
-  new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+  new SystemPrompt(root, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(root); attachPtcExecutor(root)
   const main = root.plugin({ apply: applyMain }, { enabled: true, userBindingsEnabled: false, cordisToolsEnabled: false })
   await main.await()

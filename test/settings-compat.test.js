@@ -214,10 +214,12 @@ test('failed activation compensates the custom Loader entry through real Setting
   root.provide('ptcRuntime', createFixtureExecutionProvider({ language: 'python', isolation: 'worker-thread',
     resolve: request => ({ ...request, cwd: process.cwd(), timeoutMs: null }),
     run: async () => ({ logs: [], value: 42 }) }))
+  const { SessionProjectionRegistry } = await import('@deepseek-ai/dsh-session-projection')
+  const { PersistedSessionDataService } = await import('./host-session-fixture.js')
+  new PersistedSessionDataService(root)
+  new SessionProjectionRegistry(root)
   await root.plugin(SystemPrompt, { includeHarnessIdentity: false, includeRuntimeContext: false,
-    persona: '', toolOrder: undefined }).await()
-  // A PTC-mode Host mounts the executor that reserves the transport; the registry no longer
-  // configures a presentation mode of its own.
+    personaPrefix: '', personaSuffix: '', toolOrder: undefined }).await()
   await root.plugin(ToolRuntime).await()
   attachPtcExecutor(root)
   const defaults = (await Config['~standard'].validate({})).value

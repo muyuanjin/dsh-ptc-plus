@@ -82,8 +82,8 @@
       },
       "offTrain": {
         "@deepseek-ai/cordis": {
-          "version": "4.2.0-alpha.4",
-          "integrity": "sha512-B9ccNvb1Kni11GvTuKKio+lw0MMnkGwBwLu2EC3z2l/CfxQyRdPntkUHgLtgvqSSfWo1OqB2hkFLHveIGRyX5g=="
+          "version": "4.2.0",
+          "integrity": "sha512-NOniEv7DkGADqTlj/EOFE/UwEWE+JGDGhp1km3jNjFBnQ6lDvHIFPp5v07FfMWxjAc5gMi2s5qShVUr4HB4Pig=="
         }
       },
       "absent": [
@@ -180,86 +180,89 @@
       "channel": "next",
       "distTag": "next",
       "blocks": true,
-      "version": "0.2.2-rc.5",
+      "version": "0.3.0-rc.1",
       "packages": {
         "@deepseek-ai/dsh": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-cNbp12tLYLUTXaVli7zwwMjzmmEVCD1PRldg4oKtXM4+lFYckcaliMS2PU/FoThB4iAN/fKOSID0nrtRZU4Gjw=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-phmaf91dmom0fQ7aHhLz37fV8jl6NAbpZYCUd3/g8AJ6ifwRvly5bWRr9nzgoAFPJ/n0SGiGgJG9ksaSLmWPKA=="
         },
         "@deepseek-ai/dsh-agent-preset": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-NoaNBCvD9Vr3HImr023XR4NvzfJs/K7ilWR/vtixXC3ADP1qvr28yZRuWOxwHrrpPKpaCXHNZNc87Hq0pWgdIQ=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-JFWozVa5udNLZbDoRtbBbw/w3yrwlTzLmTR7vQ6d6SKQV+9XJJZkmVysZ59qqNCUbYOGiYJLP+RPQJnrDoXRGg=="
         },
         "@deepseek-ai/dsh-atomic-write": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-ZWHJE8WWmrD72m+3SB/Xjtj6RM/4JoDUgfFaKvxI0m/u4snMR1TqEN8snuwVUp4YMJO4TM0SeyY3a2OeTaoJBQ=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-4ZrUSTUC7Wagm7m17k6MMoXkEU7oTwrFyQkPQHojHlVNVroIcKqLVSMeO/yeLmYDQe2u0o3EFI7i3fGBCfy/Iw=="
         },
         "@deepseek-ai/dsh-home-paths": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-w6/AbOElypOMxjYkoeBXlrmq0EVtg/CT4HIiBqjCXxNl26QqNyuPmRBmGGeugI3UBN5bgoG3Od5TM6FKAnNOJQ=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-B+DF7Aw2EbieozrLXdG+h73Rrdp3K2QKf5vO9ComaJ7Ri1tk/lbERdWZlZNHOhA+flBPqJ0ls8AQfHc7KIg/Qg=="
         },
         "@deepseek-ai/dsh-llm": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-zT/KCq/lQ5H/wqOaZH8sa6Uq+9x8du1w4MvbbCgdsK3JA2kxh0T5GEcWcvIvU5s7h0L43tnOV7Df5hZNZ+Sj0A=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-PT42tXRPVZbTtIirjH3KQyHYFXTwlTv9xL9Jwn0aDQapi/Pr2/jzIR9j1Om8w7ggJjsC+APtSMY4903b9TlTww=="
         },
         "@deepseek-ai/dsh-ptc-runtime": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-cGuKWW0ZlHcwtEslRn4kx09WwLK/tc1YDrGt5eW1mhOl4uyJQxBjMrf3KG9MK9jSrwIP0J7jTlwLRRJQ+XakQA=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-CJSJDTtBAkOpcAJcTHny2hlzv8Tvu/CUCLneaM/dilYMI9Rwo06zyljXrGDuab9AAc2e/tPsHTuGasuob146rA=="
         },
         "@deepseek-ai/dsh-scope": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-iRmkbchma2F3nhrOgh9ss3D3NPYv0FZRfwyM6wt0MhJMd9R4u1dIbrvlhRNBglF+Nr5rD3yiA4PQjpWclb8XUQ=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-Zo5n3L/Fat2b5ONV51HTQEcSqoDFDAiyrFbFjgYuOed6nYYVDANNGSNLuXWzQrnwfWntnTRaDtv1CBNeqWmTcQ=="
         },
         "@deepseek-ai/dsh-session": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-77+MOBnQgwjfR1yPkLrnS2nlRECa0gfUt0jwMuTg9FniTz5ca8854m2jmi2F3iHDnQUt3lTwzmy0BLIrok+lZA=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-ZEDZBxsz3H+GJRpYgGsbGSgXsTfrgJ+8f4YmkEUe3YIjKTJXswJiA0um1DWRdFPkewKHddb2Zv4mTX6yCBNVhw=="
         },
         "@deepseek-ai/dsh-session-format-catalog": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-Qu9V0B5trv2z7fphgNH0XBUY/5U06tjg2MpDh3SIWp9SbE2jPkpVPFvfCRjfmAorkEyW3WOyFcn6D+50yVyx+g=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-XPQb2O1FmDUQ3eXkXM0XZEgh5xbl7cz/KMOZZhen4gnjEh/TpIn3A9pwDMGArIJuMg4w8jiAes64zjwwS+nssA=="
+        },
+        "@deepseek-ai/dsh-session-store": {
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-rSRqqo5lSafGMSaHb05vwoEaXmqZWpiOqUWcLJoyzHNl8ejYqJf2HMojQ5r/JFmz+C+r953dklEWrur38bRJOg=="
         },
         "@deepseek-ai/dsh-settings": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-7jO9qCzEr0RhyRjSxtnRdchAlqBGlKZN23uAldQUk8fpVCRWCMtW4zUZae7sN/jRz5vX/CuXBxUl3SXSnBbcOQ=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-VC4dw00v4mNX4gRdtoaQx5hgpsfJdJrDLC4RtzpZJH0uJ5pg3G/s/uUkmX8D+HvGwAJ61xBfJ0bs+Vq1DSBX1g=="
         },
         "@deepseek-ai/dsh-skill": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-zwlSaQZ2zyR0qPhxj6T5+Zh26VVCJ3WcoupEw3EjOBL38zmBZrUle0L2VZSN0N+G8ttM089doDwLSWDlXOzLFw=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-5bQc9gVKn4oZx0qGfC/At6LXQjCeuipOpt+MWMV8RoORLJMHOk3OdsGGCySYsPBf4XgRJ3+jcW7p6C2hlpmAOA=="
         },
         "@deepseek-ai/dsh-skill-filesystem": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-nsgyLAO604Dxqe0EBjs36CZhp57Qe3kg40H0m+E1FuxXymoAvT+XMeE7wK92RUFkScveBDRwpQ1VzGIMAHSdyg=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-v4Yl3Bdu+aJqFr7NHjMMWrkd3yy154KMxInq5m7ZQbf9NvKogz8yg1zMotqd+Hbh1BjDyjZ3qFNYpB+6IQoaRA=="
         },
         "@deepseek-ai/dsh-spill-policy": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-ept28k1xgu63IlZy6R6jOpdJh4ImV8qZjISplIRrzE6SDWoHnuFoGmIkQRBIIYs8TCL5Z4iXVj+bPnASI39XBw=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-E7jY1O/+4Yn10d5F17USUO3UpdqZmuSPqoStQ9iCmTSMSQbDAV3UWkBfR2B9zHja5D00Kl+dtRYC1mA1IBG7mQ=="
         },
         "@deepseek-ai/dsh-tool-cordis": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-8SFGUtu5HfC2KOOcLqSIissZ4U0yS49SSHIMUt/7iTY//4k5BpWN4e7DyXcpQRqCsajVX061/6C7zqwGoAkYEA=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-WkGBt+Oj6FwTQHrfe9neAjM3fwVSk2kgc4uATctkdj66B/gwNSItprOLRTrzYzt/cmf6F9jdcZqy6iRbDH0JTw=="
         },
-        "@deepseek-ai/dsh-tool-executor-ptc": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-Hr/8FNbv2Y9138kY1fpxI4AYIWmGO+tTAjRBjzCoII/prl27HhKKB6YZ9c9OxgfyuSOsFucTfILCMZzfAgKMng=="
+        "@deepseek-ai/dsh-tool-registry-ptc": {
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-Wf9HhCsbwDML3vNJioDM738bKPdUYZqGa0YqAT0oqZgtkTu4a6uDeFU08OvUB3zYWH7WUSS0v8pyGOICwg+9ug=="
         },
         "@deepseek-ai/dsh-tools": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-Zowk7V8KjdJBaE9d6l7q782lre69SI29XP8/ZloVhbyo9+3CH/U7LRmEECDXA3OFN3O0abwm1aZEOAcRGEh4mg=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-UYJB/IMRx5D9+lUpKHxuK0S+SkG+CFztZVSrp8gvuJxOrqVKhIhzKwr8RaxondcRVdtwO/y7Ji/4/95k56JRoA=="
         },
         "@deepseek-ai/dsh-typert-protocol": {
-          "version": "0.2.2-rc.5",
-          "integrity": "sha512-iTxyX1pk7DyCpMgRXVwV8FbfBOIvsT6f0DdVe2YXDTs0wEySai2Us3Fs6/xUVmEltOGgYPFWw4ndjQugMwt9Ig=="
+          "version": "0.3.0-rc.1",
+          "integrity": "sha512-7B0wh1P4akDh39SGLhxJDK7N8C3DU6ErAfufoK5PxQA2w06Kt8DCHIseoeAJ5eWe31WEdXE3FK69qzGNHHss1Q=="
         }
       },
       "offTrain": {
         "@deepseek-ai/cordis": {
-          "version": "4.1.0",
-          "integrity": "sha512-CJrjNyBkKn1SfvBQUcgFYKFnLjS+uKrhdMsbHU60xabvi12d+xQ+IQSNlME5Z+B+4Zi6n4BDknKY94tEPeo47w=="
+          "version": "4.2.0",
+          "integrity": "sha512-NOniEv7DkGADqTlj/EOFE/UwEWE+JGDGhp1km3jNjFBnQ6lDvHIFPp5v07FfMWxjAc5gMi2s5qShVUr4HB4Pig=="
         }
       },
       "absent": [
-        "@deepseek-ai/dsh-session-store",
-        "@deepseek-ai/dsh-tool-registry-ptc"
+        "@deepseek-ai/dsh-tool-executor-ptc"
       ]
     }
   }

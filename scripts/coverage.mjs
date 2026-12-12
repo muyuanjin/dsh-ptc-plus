@@ -163,13 +163,17 @@ export async function runCoverage({
     }
     console.log(`Coverage tests: ${((performance.now() - started) / 1000).toFixed(1)}s`)
     if (!customReporters) console.log(`Test diagnostics: ${diagnostics.join(', ')}`)
+    if (testCode !== 0) {
+      console.error('Coverage tests failed. Skipping the incomplete report.')
+      return testCode
+    }
     await rm(bytecode, { force: true })
     console.log('Coverage stage: merging report')
     const reportArguments = coverageSources?.flatMap(source => ['--include', source]) ?? []
     const reportCode = await execute([reporter, temporary, ...reportArguments], {
       env: { ...process.env, NODE_V8_COVERAGE: '' },
     })
-    return testCode || reportCode
+    return reportCode
   } finally {
     stopHandlingInterruptions()
     await rm(temporary, { recursive: true, force: true })

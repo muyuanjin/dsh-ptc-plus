@@ -52,3 +52,17 @@ test('parallel group failures retain codes and signals while draining the other 
     && error.errors.some(item => /exited 3/.test(item.message))
     && error.errors.some(item => /SIGTERM/.test(item.message)))
 })
+
+test('six CPUs overlap Client units with backend evidence while smaller machines stay serial', async () => {
+  for (const parallelism of [5, 6]) {
+    const state = processes()
+    const running = runDeterministicTestGroups({ ...state, check: true, parallelism })
+    assert.equal(state.children.length, parallelism === 6 ? 2 : 1)
+    assert.ok(state.children[0].args.includes('test:client'))
+    state.children[0].emit('close', 0, null)
+    await setImmediate()
+    assert.ok(state.children[1].args.includes('test:backend:fast'))
+    state.children[1].emit('close', 0, null)
+    await running
+  }
+})

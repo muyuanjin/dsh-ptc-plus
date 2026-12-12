@@ -3,7 +3,7 @@ import { useHoverIntent } from './client-hover-intent.js'
 const HOVER_DWELL_MS = 400
 const SCROLL_IDLE_MS = 350
 
-function scrollSourceHorizontally(event) {
+function scrollPreviewHorizontally(event) {
   // Some hosts already translate Shift + wheel to deltaX.
   if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.deltaX !== 0
     || !event.deltaY || !event.cancelable || event.defaultPrevented) return
@@ -13,21 +13,6 @@ function scrollSourceHorizontally(event) {
     : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? parseFloat(getComputedStyle(source).lineHeight) : 1
   event.preventDefault()
   source.scrollLeft += event.deltaY * unit
-}
-
-/** Presentation excerpt only; the expanded row retains the complete record. */
-export function toolHoverExcerpt(text, maxLines) {
-  const prefix = text.slice(0, 1800).replace(/[\uD800-\uDBFF]$/, '')
-  const lines = prefix.split(/\r\n|\r|\n/)
-  const selected = lines.slice(0, maxLines)
-  let truncated = prefix.length < text.length || lines.length > maxLines
-  const bounded = selected.map(line => {
-    if (line.length <= 100) return line
-    truncated = true
-    // Do not leave a dangling UTF-16 high surrogate at the cut.
-    return line.slice(0, 99).replace(/[\uD800-\uDBFF]$/, '') + '…'
-  })
-  return { text: bounded.join('\n'), truncated }
 }
 
 /** Only the owned anchor and preview participate in placement. */
@@ -50,7 +35,7 @@ function placeToolHover(anchor, preview, pointer) {
   if (available < 100 || width < 100) return false
   preview.style.width = `${previewWidth}px`
   preview.style.maxHeight = `${available}px`
-  preview.dataset.compact = String(available < 230 && !!preview.querySelector('.ptcPlusToolHoverScroll'))
+  preview.dataset.compact = String(available < 255 && !!preview.querySelector('.ptcPlusToolHoverScroll'))
   preview.style.left = onRight ? `${right}px` : `${Math.max(leftEdge + margin,
     Math.min(rect.left + 16, leftEdge + width - previewWidth - margin))}px`
   preview.style.top = onRight
@@ -61,15 +46,15 @@ function placeToolHover(anchor, preview, pointer) {
   preview.dataset.placement = onRight ? 'right' : onTop ? 'top' : 'bottom'
   preview.style.visibility = 'visible'
   preview.dataset.clipped = String(preview.dataset.compact === 'true' || [...preview.querySelectorAll(
-    '.ptcPlusToolHoverContent,.ptcPlusToolHoverSection,.ptcPlusToolHoverDescription,.ptcPlusFeatures,.ptcPlusIoText',
+    '.ptcPlusToolHoverContent,.ptcPlusToolHoverSection,.ptcPlusToolHoverDescription,.ptcPlusFeatures',
   )].some(element => element.scrollHeight > element.clientHeight + 1
     || element.scrollWidth > element.clientWidth + 1))
   return true
 }
 
 /**
- * Conversation scrolling cancels previews. The code viewport owns its native
- * wheel and scroll events, including at either end of the source.
+ * Conversation scrolling cancels previews. Each preview viewport owns its native
+ * wheel and scroll events, including at either end of its content.
  */
 export function createToolHover(React, createPortal) {
   const h = React.createElement
@@ -156,7 +141,7 @@ export function createToolHover(React, createPortal) {
         if (!placeToolHover(anchor, preview, lastPointer.current)) dismiss()
       }
       place()
-      preview.addEventListener('wheel', scrollSourceHorizontally, { passive: false })
+      preview.addEventListener('wheel', scrollPreviewHorizontally, { passive: false })
       const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null
       observer?.observe(anchor)
       observer?.observe(preview)
@@ -164,7 +149,7 @@ export function createToolHover(React, createPortal) {
       window.visualViewport?.addEventListener('resize', place)
       return () => {
         observer?.disconnect()
-        preview.removeEventListener('wheel', scrollSourceHorizontally)
+        preview.removeEventListener('wheel', scrollPreviewHorizontally)
         window.removeEventListener('resize', place)
         window.visualViewport?.removeEventListener('resize', place)
       }
@@ -177,6 +162,14 @@ export function createToolHover(React, createPortal) {
       onPointerEnter: intent.reset,
       onPointerLeave: event => {
         if (event.relatedTarget instanceof Node && anchorRef.current?.contains(event.relatedTarget)) return
+        // Section labels and gaps pass through to the conversation. Track
+        // the whole preview until the mouse reaches another pane or exits.
+        const rect = event.currentTarget.getBoundingClientRect()
+        if (event.pointerType === 'mouse' && event.clientX >= rect.left && event.clientX <= rect.right
+          && event.clientY >= rect.top && event.clientY <= rect.bottom) {
+          intent.remember(event)
+          if (intent.leave(event, event.currentTarget, dismiss)) return
+        }
         dismiss()
       },
     }, content)
@@ -193,6 +186,7 @@ export function createToolHover(React, createPortal) {
         if (point === null || point[0] !== event.clientX || point[1] !== event.clientY) arm(event)
       },
       onPointerLeave: event => {
+        if (previewRef.current?.contains(event.target)) return
         if (intent.leave(event, previewRef.current, dismiss)) return
         lastPointer.current = null
         dismiss()

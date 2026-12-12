@@ -1,6 +1,6 @@
 import { derivePtcToolView } from './client-activity.js'
 import { isHostComponent } from './client-host-compat.js'
-import { createToolHover, toolHoverExcerpt } from './client-tool-hover.js'
+import { createToolHover } from './client-tool-hover.js'
 
 /**
  * run_code / edit_run_code tool rows. The row is a pure projection of the
@@ -71,7 +71,6 @@ export function createPtcToolView(React, deps) {
         : h('span', { className: 'ptcPlusFeatureDetail', title: feature.detail }, feature.detail))))
     const collapsedContent = h('div', { className: 'ptcPlusToolPreview' }, summaryLine, features)
     const body = open ? renderBody(true) : null
-    const outputExcerpt = toolHoverExcerpt(view.output, 3)
     const preview = h(React.Fragment, null,
       h('div', { className: 'ptcPlusToolHoverHeader', 'data-state': view.state },
         h('span', { className: 'ptcPlusToolHoverHeading' },
@@ -90,13 +89,12 @@ export function createPtcToolView(React, deps) {
             }) : h('pre', { className: 'ptcPlusToolCode ptcPlusToolHoverCode' }, view.code))),
         view.output === '' ? null : h('div', { className: 'ptcPlusToolHoverSection' },
           h('span', { className: 'ptcPlusToolSectionLabel' }, t('tool.result')),
-          h('pre', { className: 'ptcPlusIoText', 'data-error': view.state === 'error' || undefined }, outputExcerpt.text)),
+          h('div', { className: 'ptcPlusToolHoverScroll ptcPlusToolHoverResult', tabIndex: -1 },
+            h('pre', { className: 'ptcPlusIoText', 'data-error': view.state === 'error' || undefined }, view.output))),
         features),
       h('div', { className: 'ptcPlusToolHoverFooter' },
         h('span', null, t('tool.previewHint')),
-        h('span', { className: 'ptcPlusToolHoverBounded',
-          'data-truncated': outputExcerpt.truncated || undefined,
-        }, t('tool.previewBounded'))))
+        h('span', { className: 'ptcPlusToolHoverBounded' }, t('tool.previewBounded'))))
     const wrapRow = anchor => h(ToolHoverAnchor, { disabled: !hoverEnabled || open || !previewable, content: preview }, anchor)
     if (hasDisclosureRow) {
       return wrapRow(

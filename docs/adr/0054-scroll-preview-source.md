@@ -7,13 +7,13 @@ Accepted. Amends [0037](0037-keep-tool-hover-previews-passive.md).
 ## Decision
 
 Readers need to browse long code without expanding the row or moving the
-conversation. Render the complete recorded source in a native scroll container
+conversation. Render the complete recorded source and output in separate native scroll containers
 inside the preview. Contain scroll chaining on both axes. Exclude events inside
-this container from the shared dismissal observer. Other preview areas retain
+either container from the shared dismissal observer. Other preview areas retain
 pointer pass-through, and conversation scrolling still cancels previews.
 
 ## Consequences
 
-Long source can cost more to render while the preview is visible. Results stay
+Long source can cost more to render while the preview is visible. Both viewports stay
 bounded, and Copy and Inspect remain in the expanded row. Browser tests cover
 both code renderers with real wheel input and check background scroll position.

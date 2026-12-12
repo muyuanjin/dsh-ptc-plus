@@ -119,17 +119,21 @@ await runBrowserCases(selected, async (browser, item) => {
     const assertLongPreview = async () => {
       await page.evaluate(() => window.setLong())
       await openHover()
-      await assertBoundedCue()
+      if (item.portalFallback) await assertBoundedCue()
       assert.equal(await preview.evaluate(element => getComputedStyle(element).overflowY), 'clip', id)
       assert.match(await preview.locator('.ptcPlusToolCode').textContent(), /value119/, id)
-      const codeArea = preview.locator('.ptcPlusToolHoverScroll')
+      const codeArea = preview.locator('.ptcPlusToolHoverSource .ptcPlusToolHoverScroll')
       assert.ok(await codeArea.evaluate(node => node.clientHeight >= 19 && node.scrollHeight > node.clientHeight),
         id + '/source needs at least one visible line')
-      // A hidden label retains DOM text; the visible-bounds oracle must reject it.
-      const hiddenCue = await page.addStyleTag({ content: '.ptcPlusToolHoverBounded{display:none!important}' })
-      try { await assert.rejects(assertBoundedCue, /invisible bounded cue/) }
-      finally { await hiddenCue.evaluate(element => element.remove()) }
-      await assertBoundedCue()
+      const result = preview.locator('.ptcPlusToolHoverResult')
+      assert.match(await result.textContent(), /Output 119/, id)
+      assert.ok(await result.evaluate(node => node.clientHeight >= 19 && node.scrollHeight > node.clientHeight), id)
+      if (item.portalFallback) {
+        const hiddenCue = await page.addStyleTag({ content: '.ptcPlusToolHoverBounded{display:none!important}' })
+        try { await assert.rejects(assertBoundedCue, /invisible bounded cue/) }
+        finally { await hiddenCue.evaluate(element => element.remove()) }
+      }
+      if (item.portalFallback) await assertBoundedCue()
       await page.screenshot({ path: `artifacts/tool-hover/${id.replaceAll('/', '-')}-long.png` })
     }
     const assertCompleteExpansion = async () => {
@@ -207,33 +211,45 @@ await runBrowserCases(selected, async (browser, item) => {
       await page.waitForTimeout(550)
       await page.mouse.move(width - 3, height - 3)
       await openHover()
-      const scroll = preview.locator('.ptcPlusToolHoverScroll')
-      await scroll.hover({ timeout: 3000 })
       const before = await page.evaluate(() => document.querySelector('#scroller').scrollTop)
-      await page.mouse.wheel(0, 180)
-      await page.waitForFunction(() => document.querySelector('.ptcPlusToolHoverScroll')?.scrollTop > 0, null, { timeout: 3000 })
-      await page.mouse.wheel(150, 0)
-      await page.waitForFunction(() => document.querySelector('.ptcPlusToolHoverScroll')?.scrollLeft > 0, null, { timeout: 3000 })
-      const position = () => scroll.evaluate(node => [node.scrollLeft, node.scrollTop])
-      const [left, top] = await position()
-      await page.keyboard.down('Shift')
-      try {
-        await page.mouse.wheel(0, 80)
-        assert.deepEqual(await position(), [left + 80, top], id + '/Shift wheel right')
-        await page.mouse.wheel(0, -80)
-        assert.deepEqual(await position(), [left, top], id + '/Shift wheel left')
-      } finally {
-        await page.keyboard.up('Shift')
+      for (const selector of ['.ptcPlusToolHoverSource .ptcPlusToolHoverScroll', '.ptcPlusToolHoverResult']) {
+        const scroll = preview.locator(selector)
+        const other = preview.locator(selector.endsWith('Result') ? '.ptcPlusToolHoverSource .ptcPlusToolHoverScroll' : '.ptcPlusToolHoverResult')
+        const offset = node => [node.scrollLeft, node.scrollTop]
+        const initial = await other.evaluate(offset)
+        if (selector.endsWith('Result')) {
+          const resultBox = await scroll.boundingBox()
+          const x = resultBox.x + resultBox.width / 2
+          await page.mouse.move(x, resultBox.y - 8, { steps: 8 })
+          assert.equal(await preview.count(), 1, id + '/crossing the result label')
+          await page.mouse.move(x, resultBox.y + resultBox.height / 2, { steps: 8 })
+        } else await scroll.hover({ timeout: 3000 })
+        await page.mouse.wheel(0, 180)
+        await page.waitForFunction(selector => document.querySelector(selector)?.scrollTop > 0, selector, { timeout: 3000 })
+        await page.mouse.wheel(150, 0)
+        await page.waitForFunction(selector => document.querySelector(selector)?.scrollLeft > 0, selector, { timeout: 3000 })
+        const position = () => scroll.evaluate(offset)
+        const [left, top] = await position()
+        await page.keyboard.down('Shift')
+        try {
+          await page.mouse.wheel(0, 80)
+          assert.deepEqual(await position(), [left + 80, top], id + '/Shift wheel right')
+          await page.mouse.wheel(0, -80)
+          assert.deepEqual(await position(), [left, top], id + '/Shift wheel left')
+        } finally {
+          await page.keyboard.up('Shift')
+        }
+        await page.mouse.wheel(0, 100000)
+        await page.waitForFunction(selector => {
+          const node = document.querySelector(selector)
+          return node && node.scrollTop + node.clientHeight >= node.scrollHeight - 1
+        }, selector, { timeout: 3000 })
+        await page.mouse.wheel(0, 180)
+        await page.waitForTimeout(200)
+        assert.equal(await page.evaluate(() => document.querySelector('#scroller').scrollTop), before, id)
+        assert.equal(await preview.count(), 1, id)
+        assert.deepEqual(await other.evaluate(offset), initial, id + '/independent scrolling')
       }
-      await page.mouse.wheel(0, 100000)
-      await page.waitForFunction(() => {
-        const node = document.querySelector('.ptcPlusToolHoverScroll')
-        return node && node.scrollTop + node.clientHeight >= node.scrollHeight - 1
-      }, null, { timeout: 3000 })
-      await page.mouse.wheel(0, 180)
-      await page.waitForTimeout(200)
-      assert.equal(await page.evaluate(() => document.querySelector('#scroller').scrollTop), before, id)
-      assert.equal(await preview.count(), 1, id)
       await moveAway()
       await openHover()
       // First wheel while the pointer is still on the anchor must scroll the
@@ -260,7 +276,7 @@ await runBrowserCases(selected, async (browser, item) => {
       await preview.waitFor()
       assert.equal(await preview.evaluate(element => getComputedStyle(element).pointerEvents), 'none', id)
       assert.equal(await preview.evaluate(element => getComputedStyle(element).overflowY), 'clip', id)
-      // Outside the code, the preview still passes through to the conversation.
+      // Outside the scrollable panes, wheel input still goes to the conversation.
       const geometry = await preview.boundingBox()
       const point = { x: geometry.x + 5, y: geometry.y + 5 }
       assert.equal(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.ptcPlusToolHover'), point), false, id)

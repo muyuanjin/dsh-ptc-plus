@@ -7417,7 +7417,7 @@ test.each(['running', 'error', 'stopped'])('tool hover follows recorded %s lifec
   expect(document.querySelector('.ptcPlusToolHover')).toBeNull()
 })
 
-test('tool hover scrolls full source while expansion retains complete output and Copy', async () => {
+test('tool hover scrolls full source and output independently while expansion retains Copy', async () => {
   vi.useFakeTimers()
   const source = Array.from({ length: 40 }, (_, i) => `const value${i} = ${i}`).join('\n')
   const output = Array.from({ length: 30 }, (_, i) => `output ${i}`).join('\n')
@@ -7437,7 +7437,11 @@ test('tool hover scrolls full source while expansion retains complete output and
   fireEvent.wheel(scroll, { deltaY: 120 })
   fireEvent.scroll(scroll)
   expect(document.querySelector('.ptcPlusToolHover')).toBe(preview)
-  expect(preview.querySelector('.ptcPlusIoText').textContent).not.toContain('output 3')
+  const result = preview.querySelector('.ptcPlusToolHoverResult')
+  expect(result.textContent).toBe(output)
+  fireEvent.wheel(result.firstChild, { deltaY: 120 })
+  fireEvent.scroll(result)
+  expect(document.querySelector('.ptcPlusToolHover')).toBe(preview)
   expect(preview.querySelector('.ptcPlusToolHoverBounded').textContent).toBe(SETTINGS_COPY.en['tool.previewBounded'])
   fireEvent.click(row.querySelector('[aria-expanded]'))
   await runtime.flush()

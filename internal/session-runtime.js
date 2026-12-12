@@ -982,6 +982,10 @@ const failedNames = [...new Set(this.restoredFromRecord
       }
     }
     for (const node of path) this.liveCallSeqs.add(node.callSeq)
+    if (this.continuationSources && path.length) {
+      const calls = comparableVisibleCalls(sessionEvents(request.sessionLog), this.liveCallSeqs)
+      for (const node of path) this.continuationSources.set(node.callSeq, calls.sources.get(node.callSeq))
+    }
     // Names the replay installed include the ones the binding catalog supplies: a
     // binding can come back through the catalog without any cell executing, so the
     // arithmetic below counts that evidence too. Without it a rewound branch whose
@@ -1300,6 +1304,13 @@ const failedNames = [...new Set(this.restoredFromRecord
   }
 }
 
+function continuationParent(session, log) {
+  const header = session?.header
+  if (header?.origin !== 'subagent' || !header.parentSession || header.parentSession === session.id) return
+  const descriptor = sessionEvents(log)?.findLast(event => event.type === 'subagent/descriptor')
+  if (descriptor?.data?.mode === 'continuable') return header.parentSession
+}
+
 function sessionOf(sessionContext) {
   if (typeof sessionContext !== 'object' || sessionContext === null) {
     return {
@@ -1366,11 +1377,6 @@ export class SessionRuntime {
     // contract, so a later cell in the same identity must start empty instead of
     // replaying bindings the disposed owner once held.
     this.disposedSessions = new Set()
-    // Identities whose Agent was disposed. An Agent owns the live environment,
-    // not the session's durable journal: releasing it ends the worker and every
-    // live-only (volatile) value it observed, while the durable computation the
-    // log proves still replays for the identity that continues the session.
-    this.releasedAgents = new Set()
     this.pendingNoops = new Map()
     this.settlements = new WeakSet()
     this.preparingCells = new Set()
@@ -1519,6 +1525,18 @@ export class SessionRuntime {
       this.releaseSubmission(admission)
     }
     let kernel = this.kernels.get(sessionId)
+    const parent = continuationParent(session, sessionLog)
+    if (kernel?.waitingForContinuation) {
+      const visible = comparableVisibleCalls(sessionEvents(sessionLog), visibleExecutableCallSeqs(sessionLog))
+      if (parent !== kernel.continuationParent || !isDeepStrictEqual(session?.header, kernel.session.header)
+        || ![...kernel.continuationSources].every(([seq, source]) => source !== undefined && visible.sources.get(seq) === source)) {
+        await this.#releaseKernel(sessionId)
+        kernel = undefined
+      } else {
+        kernel.session = session
+        kernel.waitingForContinuation = false
+      }
+    }
     if (kernel === undefined) {
       // A disposed session loses its environment by contract: the next cell in
       // that identity starts empty and is told how many historical cells the
@@ -1527,9 +1545,6 @@ export class SessionRuntime {
       const disposedCells = this.disposedSessions.has(sessionId)
         ? disposedHistoryCells(sessionLog, callSeq)
         : 0
-      // A released Agent owns only the live environment, so the durable journal
-      // still replays; the live-only values that environment observed do not.
-      const liveOnlyLost = this.releasedAgents.has(sessionId)
       let history
       try {
         history = disposedCells > 0 || !cellConfig.durableReplay
@@ -1537,16 +1552,12 @@ export class SessionRuntime {
           : recoverJournal(sessionLog, callSeq, {
             visibleCallSeqs: visibleExecutableCallSeqs(sessionLog),
             editRewritesHistory: cellConfig.editRewritesHistory === true,
-            ...(liveOnlyLost ? { liveOnlyLost: true } : {}),
           })
       } catch (error) {
         // Malformed PTC metadata is contracted by the ordered recovery owner.
         // Failure to read DSH's session source cannot prove a reset boundary.
         return completed({ logs: [], error: { kind: 'recovery', message: `cannot reconstruct REPL from session log: ${messageOf(error)}` } })
       }
-      // One release is one fact about the environment that held it: the
-      // environment built below owns its own live values again.
-      if (liveOnlyLost) this.releasedAgents.delete(sessionId)
       kernel = new SessionKernel({
         // The kernel owns the worker and the sessions it serves, so it takes the
         // configuration current when the session starts; this cell's own budgets
@@ -1562,6 +1573,14 @@ export class SessionRuntime {
         observeValues: () => this.config.replViewEnabled && this.observeSession(sessionId),
       })
       this.kernels.set(sessionId, kernel)
+    }
+    if (parent && sourceCallSeq !== undefined) {
+      kernel.continuationParent = parent
+      kernel.continuationSources ??= new Map()
+      const calls = comparableVisibleCalls(sessionEvents(sessionLog), new Set([sourceCallSeq]))
+      kernel.continuationSources.set(sourceCallSeq, calls.sources.get(sourceCallSeq))
+    } else {
+      kernel.continuationParent = undefined
     }
     const policies = executionPolicies(cellConfig)
     const journal = createJournal(
@@ -1633,33 +1652,37 @@ export class SessionRuntime {
     const id = String(session.id)
     await this.#releaseKernel(id)
     await session.append('user/message', environmentResetMessage(), { surfaceOp: 'append' })
-    this.releasedAgents.delete(id)
     this.disposedSessions.delete(id)
   }
 
   async disposeSession(sessionId) {
     const id = String(sessionId)
-    // Recorded before the early return: an identity whose owning session was
-    // disposed has no environment to resume, whether or not a kernel still
-    // existed here.
+    // DSH unloads a continuable child's session between activations.
+    if (this.#retainContinuation(id)) return
     this.disposedSessions.add(id)
     return this.#releaseKernel(id)
   }
 
-  /**
-   * End the live environment of one Agent while keeping the session's journal.
-   *
-   * The Agent, not the session, owns the worker: a replaced Agent in the same
-   * session continues the computation the log proves, and loses only the
-   * live-only values its predecessor observed.
-   */
+  /** A continuable child can outlive an individual Agent activation. */
   async disposeAgent(sessionId) {
-    const id = String(sessionId)
-    this.releasedAgents.add(id)
-    return this.#releaseKernel(id)
+    if (this.#retainContinuation(String(sessionId))) return
+    return this.#releaseKernel(String(sessionId))
+  }
+
+  #retainContinuation(id) {
+    const kernel = this.kernels.get(id)
+    if (!kernel?.continuationParent || kernel.active || kernel.disposed || !kernel.client.worker
+      || kernel.unsettledCells || this.disposedSessions.has(kernel.continuationParent)) return false
+    kernel.waitingForContinuation = true
+    return true
   }
 
   async #releaseKernel(id) {
+    for (const [childId, child] of this.kernels) {
+      if (child.continuationParent !== id || !child.waitingForContinuation) continue
+      child.waitingForContinuation = false
+      await this.#releaseKernel(childId)
+    }
     for (const admission of this.preparingCells) {
       if (admission.sessionId === id) {
         admission.cancelled = true

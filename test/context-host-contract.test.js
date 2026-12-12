@@ -187,8 +187,17 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
       }))
     }
     const requests = []
+    const cells = []
     async function* stream(options) {
       requests.push(options)
+      if (cells.length) {
+        const call = { id: `continuation-${requests.length}`, type: 'tool-call', name: 'run_code',
+          arguments: JSON.stringify({ code: cells.shift(), description: 'Continue the child calculation' }) }
+        yield { type: 'tool-call-delta', index: 0, id: call.id, name: call.name, argumentsDelta: call.arguments }
+        yield { type: 'block-end', index: 0, block: call }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
       yield { type: 'text-delta', index: 0, text: 'fixture answer' }
       if (incompleteSkills) { skillsComplete = false; skillControl.invalidate() }
       yield { type: 'finish', reason: { kind: 'stop' } }
@@ -200,7 +209,15 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
     await ctx.plugin(subagentFork).await()
     await ctx.plugin(subagentTool, { provider: 'spawn' }).await()
     await ctx.plugin(subagentTool, { provider: 'fork', toolName: 'subagent_fork' }).await()
-    await ctx.plugin(ptcPlus, { userBindingsEnabled: false, cordisToolsEnabled: false,
+    const continuity = !statisticsEnabled
+    if (continuity) {
+      await mkdir(join(root, 'ptc-plus'), { recursive: true })
+      await writeFile(join(root, 'ptc-plus', 'bindings.json'), JSON.stringify({ entries: [{
+        id: 'git-bash-tool', name: 'bash', scope: 'namespace', enabled: true,
+        source: "import { spawn } from 'node:child_process'; export function available() { return typeof spawn }",
+      }] }))
+    }
+    await ctx.plugin(ptcPlus, { userBindingsEnabled: continuity, cordisToolsEnabled: false,
       ...(incompleteSkills ? { capabilityManagementEnabled: true } : {}),
       capabilityStatistics: JSON.stringify({ enabled: statisticsEnabled, windowSize: 10, minimumSamples: 1, fullThreshold: 0.5 }) }).await()
     const created = []
@@ -229,6 +246,11 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
     for (const name of ['subagent', 'subagent_fork']) {
       if (incompleteSkills) { skillsComplete = true; skillControl.invalidate() }
       const childName = name === 'subagent' ? 'spawn-child' : 'fork-child'
+      const probe = continuity && name === 'subagent'
+      if (probe) cells.push(
+        'const probeAmounts: number[] = [12, 8, 5]; function probeTotal() { return probeAmounts.reduce((sum, value) => sum + value, 0) }; return probeTotal()',
+        'const probeAmounts = probeAmounts.filter(value => value >= 8); return probeTotal()',
+      )
       const result = await invoke(`delegate-${name}`, `return await tools.${name}({ name: '${childName}', description: 'Fixture delegation', prompt: 'Answer fixture' })`)
       assert.equal(result.isError, false, JSON.stringify(result.error))
       const child = created.at(-1)
@@ -248,15 +270,32 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
       assert.match(settled[0].data.content.map(block => block.text).join('\n'), /fixture answer/)
       assert.ok(disposed.includes(child.id), 'The Host releases the child after delivering its settlement.')
       assert.equal(ctx.agents.get(child.id), undefined)
+      if (probe) {
+        const results = () => created.at(-1).session.snapshotEvents().filter(event => event.type === 'tool/result')
+        assert.match(results()[0].data.meta.dshPtcPlus.volatileReason, /git-bash-tool/)
+        for (const [program, total] of [
+          ['return probeTotal()', 20],
+          ['const probeAmounts = probeAmounts.filter(v => v >= 10); return probeTotal()', 12],
+        ]) {
+          cells.push(program)
+          await ctx.subagents.sendMessage(owner.agent, child.id, [{ type: 'text', text: 'Continue' }], { signal: signal() })
+          await ctx.subagents.waitForTreeWork(owner.agent)
+          await owner.agent.whenIdle()
+          assert.equal(created.at(-1).id, child.id)
+          assert.equal(ctx.agents.get(child.id), undefined)
+          const result = results().at(-1).data
+          assert.equal(result.message.content[0].text.trim(), String(total))
+        }
+      }
       const store = new CapabilityStatisticsStore({ filename: join(root, 'lineage.json'), ctx })
       assert.equal(store.family(child), owner.agent.session.id)
       const continued = await invoke(`continue-${name}`, 'retained += 1; return retained')
       assert.equal(continued.isError, false, JSON.stringify(continued.error))
       assert.equal(continued.value.result, name === 'subagent' ? 41 : 42)
     }
-    assert.equal(created.length, 3)
-    // One request per child turn, and one per settlement turn the notice wakes in this parent.
-    assert.equal(requests.length, 4)
+    assert.equal(created.length, continuity ? 5 : 3)
+    // Each child turn wakes its parent. The continuation case also executes four cells.
+    assert.equal(requests.length, continuity ? 12 : 4)
     assert.deepEqual(errors, [])
     await owner.dispose()
     assert.deepEqual(ctx.agents.list(), [])

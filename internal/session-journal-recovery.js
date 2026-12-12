@@ -299,10 +299,8 @@ function applyRecord(state, record, invalidCallSeqs) {
   // for the restore path that installs nodes the replay does not reach, but its
   // bindings are still proved by replaying it; counting them here would report a
   // binding as dropped in every contraction whose replay is supposed to be complete.
-  // A released live environment proves nothing durable either: its live-only values
-  // are contracted below instead of being reported as a binding recovery owed.
   const recordNames = [
-    ...(result?.journal?.status === 'volatile' && state.liveOnlyLost !== true
+    ...(result?.journal?.status === 'volatile'
       ? (result.journal.values ?? []).map(value => value.name)
       : []),
     ...bindingNamesOfOperations(result?.journal?.operations),
@@ -331,28 +329,18 @@ function applyRecord(state, record, invalidCallSeqs) {
     // the completion is unverified while the bindings survive. A volatile cell
     // whose values the codec could not transfer has nothing to install and is
     // reported as a contraction instead of vanishing silently.
-    //
-    // Those values are the live environment's own observation, so a fold that
-    // knows the environment was released (`liveOnlyLost`) cannot install them:
-    // the owner that read `Date.now()` or `process.pid` is gone, and the next
-    // environment inherits the durable computation, not the live cache.
-    if (!state.liveOnlyLost && journal.values !== undefined && journal.values.length > 0) {
+    if (journal.values !== undefined && journal.values.length > 0) {
       // The relation is adopted for this settlement too: an accepted revision that
       // settled volatile is still the revision the record names, so it replaces its
       // target on the path and installs its own recorded values.
       applyAdoptedRecord(state, record, { journal, restoredFromRecord: true })
       return
     }
-    // A released live environment is reported as a contracted cell: the model
-    // loses whatever the live cache held, and naming those bindings would claim
-    // they were proved by the durable frontier when they never were.
     state.volatileSuffix.push({
       seq: call.seq,
       code,
-      reason: state.liveOnlyLost === true
-        ? 'the live environment that observed this cell was released'
-        : journal.volatileReason ?? 'volatile cell',
-      ...(volatileBindings.length === 0 || state.liveOnlyLost === true ? {} : { bindings: volatileBindings }),
+      reason: journal.volatileReason ?? 'volatile cell',
+      ...(volatileBindings.length === 0 ? {} : { bindings: volatileBindings }),
     })
     // A contracted revision still replaces the cell it edited. Leaving the target
     // on the path would keep building an environment the accepted edit already
@@ -395,7 +383,6 @@ function foldRecords(records, invalidCallSeqs, options = {}) {
     supersededBindings: new Set(),
     trusted: true,
     surfaceContracted: options.surfaceContracted === true,
-    liveOnlyLost: options.liveOnlyLost === true,
     editRewritesHistory: options.editRewritesHistory === true,
   }
   for (const record of records) {
@@ -2649,11 +2636,7 @@ export function recoverJournal(session, currentCallSeq, options = {}) {
   const records = []
   const orderedRecords = []
   const contractedCallRanges = []
-  // A live environment that was released cannot lend its recorded live-only
-  // values to the environment that replaces it. The flag belongs to the fold, so
-  // every re-fold below carries it.
-  const foldOptions = { liveOnlyLost: options?.liveOnlyLost === true,
-    editRewritesHistory: options?.editRewritesHistory === true }
+  const foldOptions = { editRewritesHistory: options?.editRewritesHistory === true }
   let state = foldRecords(records, invalidCallSeqs, foldOptions)
   let boundaryIndex = 0
   const carrierCallSeqForBoundary = boundary => boundary.carrierCallSeq

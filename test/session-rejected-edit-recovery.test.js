@@ -57,3 +57,46 @@ test('a rejected edit does not rebuild the kernel or drop earlier bindings', asy
   assert.doesNotMatch(logs, /PTC-R004/u)
   assert.doesNotMatch(logs, /PTC-R006/u)
 })
+
+test('a resumed subagent reads the latest recorded arrays across two agent replacements', async t => {
+  const session = appendOnlySession('resumed-child')
+  session.parentSession = 'parent'
+  const state = fixture()
+  t.after(() => state.dispose())
+  let effects = 0
+  const functions = { effect: async () => ++effects }
+  const run = (callId, code) => state.runDurable(session.id, code, functions, { session, callId })
+  const signal = new AbortController().signal
+  async function beginTurn() {
+    const agent = ptcAgent(session.id, session)
+    session.append('turn/start', {})
+    await state.assemble(
+      { sections: [], contexts: [], variables: {}, tools: [state.runCodeDefinition] },
+      { agent, scope: agent, signal },
+    )
+    return agent
+  }
+  const first = await beginTurn()
+  assert.equal((await run('start', 'Date.now(); await tools.effect(); const amounts = [12, 8, 5]')).error, undefined)
+  assert.deepEqual((await run('filter', 'const amounts = amounts.filter(v => v >= 8); return amounts')).value, [12, 8])
+  await state.emit('agent/disposed', { agent: first })
+
+  const second = await beginTurn()
+  const resumed = await run('resume', 'return amounts')
+  assert.equal(resumed.error, undefined)
+  assert.deepEqual(resumed.value, [12, 8])
+  await run('target', 'Date.now(); const editProbe = [12, 8, 5].filter(v => v >= 8)')
+  const edit = await runNestedEditCell(state, {
+    session, agent: second, signal, functions, callId: 'edit',
+    code: 'return await tools.edit_run_code({ edits: [{ old_string: "v >= 8", new_string: "v >= 10" }] })',
+  })
+  assert.equal(edit.receipt.accepted, true)
+  assert.deepEqual((await run('edited', 'return editProbe')).value, [12])
+  await state.emit('agent/disposed', { agent: second })
+
+  await beginTurn()
+  const continued = await run('continue', 'return [amounts, editProbe]')
+  assert.equal(continued.error, undefined)
+  assert.deepEqual(continued.value, [[12, 8], [12]])
+  assert.equal(effects, 1)
+})

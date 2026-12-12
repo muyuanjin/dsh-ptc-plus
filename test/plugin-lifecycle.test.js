@@ -40,16 +40,16 @@ import {
   workerOf,
 } from './runtime-observation.js'
 
-test('disposes a live-only kernel with its owning agent session', async (t) => {
+test('agent disposal restores the recorded pid but drops a live closure', async (t) => {
   const state = fixture()
   t.after(() => state.dispose())
-  await state.run('session-a', 'const sessionValue = process.pid')
+  const first = await state.run('session-a', 'const sessionValue = process.pid; const readPid = () => process.pid; return sessionValue')
 
   await state.emit('agent/disposed', { agent: { id: 'session-a' } })
-  const continued = await state.run('session-a', 'return typeof sessionValue')
-  assert.equal(continued.value, 'undefined')
-  assert.equal(continued.logs.length, 1)
-  assert.match(continued.logs[0], /Restored the durable head and skipped 1 unreconstructable historical cell/u)
+  const continued = await state.run('session-a', 'return [sessionValue, typeof readPid]')
+  assert.equal(typeof first.value, 'number')
+  assert.deepEqual(continued.value, [first.value, 'undefined'])
+  assert.match(continued.logs.join('\n'), /dropped 1 binding\(s\) \(readPid\)/u)
 })
 
 test('background callbacks submit fresh parent cells after a child agent stops', async t => {

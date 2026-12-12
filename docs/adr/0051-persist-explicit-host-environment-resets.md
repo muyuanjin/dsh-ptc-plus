@@ -27,3 +27,7 @@ An absent or unsupported reset source version invalidates prior recovery evidenc
 ## Consequences
 
 An explicit reset survives persisted cold recovery and fork without reviving earlier state. The live provider and historical journal remain separate owners, and DSH retains control of reset coordination. A reset adds one plugin message describing its computation boundary alongside the Host's completion receipt. Downgrading to a plugin generation that predates this contract does not establish reset-aware recovery.
+
+## Continuable children
+
+DSH can unload the Agent and Session between activations of a continuable child. The session runtime retains an idle worker for that child under its parent. Resumption checks the session header, continuable descriptor and prior visible call sources. A mismatch retires the worker before ordinary recovery. Explicit reset and parent disposal release parked workers. A cold restart restores only journal-proved computation.

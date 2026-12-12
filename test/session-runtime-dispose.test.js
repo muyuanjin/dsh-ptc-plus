@@ -116,6 +116,25 @@ test('damaged reset metadata contracts once and preserves new computation across
   }
 })
 
+test('a resumed child checks the source of bindings installed by earlier cold recovery', async t => {
+  const events = [{ seq: 0, type: 'subagent/descriptor', data: { mode: 'continuable' } }]
+  const session = appendOnlySession('cold-child', events)
+  Object.assign(session.header, { origin: 'subagent', parentSession: 'parent' })
+  const writer = new SessionRuntime()
+  t.after(() => writer.dispose())
+  await runRecordedCell(writer, session, 'original', { program: 'const x = 42', bindings: [] })
+  await writer.dispose()
+  const original = events.find(event => event.type === 'assistant/message')
+  const reader = new SessionRuntime()
+  t.after(() => reader.dispose())
+  const read = (callId, program) => runRecordedCell(reader, session, callId, { program, bindings: [] })
+  assert.equal((await read('recover', 'return x')).value, 42)
+  await reader.disposeAgent(session.id)
+  const surface = session.surface
+  session.surface = { get nodes() { return surface.nodes.filter(seq => seq !== original.seq) }, replaceGeneration: 1 }
+  assert.equal((await read('resume', 'return typeof x')).value, 'undefined')
+})
+
 test('dispose waits for every kernel and preserves all failures', async () => {
   const runtime = new SessionRuntime()
   const first = new Error('first kernel disposal failed')
@@ -228,4 +247,30 @@ test('public provider release clears live bindings and records the Host environm
   await state.runtime.release({ id: session.id, session })
   assert.equal(session.events.filter(isEnvironmentResetEvent).length, 1)
   assert.equal((await state.run(session.id, 'return typeof kept', {}, { session })).value, 'undefined')
+})
+
+test('a continuable child releases its parked worker on reset, parent disposal or hidden source', async t => {
+  for (const boundary of ['reset', 'parent', 'hidden']) {
+    const runtime = new SessionRuntime()
+    t.after(() => runtime.dispose())
+    const events = [{ seq: 0, type: 'subagent/descriptor', data: { mode: 'continuable' } }]
+    const session = appendOnlySession('child', events)
+    Object.assign(session.header, { origin: 'subagent', parentSession: 'parent' })
+    const run = (callId, program) => runRecordedCell(runtime, session, callId, { program, bindings: [] })
+    assert.equal((await run('first', 'Date.now(); const retained = () => 42')).error, undefined)
+    const kernel = runtime.kernels.get(session.id)
+    await runtime.disposeAgent(session.id)
+    await runtime.disposeSession(session.id)
+    assert.equal(kernel.disposed, false)
+    if (boundary === 'parent') await runtime.disposeSession('parent')
+    if (boundary === 'reset') await runtime.resetEnvironment(session)
+    if (boundary === 'hidden') {
+      const nodes = session.surface.nodes.filter(seq => events[seq].type !== 'assistant/message')
+      session.surface = { nodes, replaceGeneration: 1 }
+    } else {
+      assert.equal(runtime.kernels.has(session.id), false)
+    }
+    assert.equal((await run('second', 'return typeof retained')).value, 'undefined', boundary)
+    assert.equal(kernel.disposed, true)
+  }
 })

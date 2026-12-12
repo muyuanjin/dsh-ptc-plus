@@ -38,7 +38,8 @@ export async function runDeterministicTestGroups({
   })
   // The backend owns bounded file fanout; browsers own a separate bounded
   // pool. Small runners retain serial phases rather than oversubscribing both.
-  const parallel = parallelism >= 12
+  // The commit gate has a single Client unit file and no browser pool.
+  const parallel = parallelism >= (check ? 6 : 12)
   console.log(`Deterministic test groups: ${parallel ? 'parallel' : 'serial'} (${parallelism} available CPUs)`)
   if (!parallel) {
     for (const name of groups) await run(name)

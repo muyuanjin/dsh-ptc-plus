@@ -149,10 +149,31 @@ test('a coverage gate failure fails the command after successful tests', async t
   const directory = await mkdtemp(join(tmpdir(), 'ptc-coverage-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   let calls = 0
-  assert.equal(await runCoverage({ directory, execute: async () => ++calls <= 2 ? 0 : 19 }), 19)
+  assert.equal(await runCoverage({ directory, execute: async args => {
+    calls++
+    return args[0].endsWith('coverage-report.mjs') ? 19 : 0
+  } }), 19)
   assert.equal(calls, 4)
   assert.deepEqual(await readdir(directory), [])
 })
+
+for (const group of ['mock', 'instrumented']) {
+  test(`failed ${group} tests return their exit code without merging incomplete evidence`, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'ptc-coverage-'))
+    t.after(() => rm(directory, { recursive: true, force: true }))
+    const stages = []
+    const code = await runCoverage({ directory, execute: async args => {
+      if (args[0].endsWith('compiler-bytecode.mjs')) return 0
+      assert.ok(args.includes('--test'))
+      const stage = args.some(arg => arg.endsWith('-mock.tap')) ? 'mock' : 'instrumented'
+      stages.push(stage)
+      return stage === group ? 17 : 0
+    } })
+    assert.equal(code, 17)
+    assert.deepEqual(stages, group === 'mock' ? ['mock'] : ['mock', 'instrumented'])
+    assert.deepEqual(await readdir(directory), [])
+  })
+}
 
 test('failed bytecode preparation prevents tests and reporting from starting', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'ptc-coverage-'))

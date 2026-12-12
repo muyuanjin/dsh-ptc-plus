@@ -3064,6 +3064,94 @@ function publishSettingsCard(ctx, { bundleName, locale, injectProps, component }
   return { seat: () => live, releases };
 }
 
+// src/client-hover-intent.js
+var crossing = null;
+function toward(start, x, y, rect, placement) {
+  const slice = (a, b, u, v, edge, low, high) => {
+    const depth = (u - a) / (edge - a);
+    return depth >= 0 && depth <= 1 && v >= b + (low - b) * depth && v <= b + (high - b) * depth;
+  };
+  if (placement !== "right" && (start.y < rect.top || start.y > rect.bottom)) {
+    return slice(start.y, start.x, y, x, start.y < rect.top ? rect.top : rect.bottom, rect.left, rect.right);
+  }
+  if (start.x < rect.left || start.x > rect.right) {
+    return slice(start.x, start.y, x, y, start.x < rect.left ? rect.left : rect.right, rect.top, rect.bottom);
+  }
+  return false;
+}
+function useHoverIntent(React32, open) {
+  const owner = React32.useRef(null);
+  const remember = (event) => {
+    if (event.pointerType === "mouse") owner.current = { x: event.clientX, y: event.clientY };
+  };
+  const reset = () => {
+    if (crossing?.owner === owner) crossing.stop();
+    if (crossing?.next?.owner === owner) crossing.next = null;
+  };
+  React32.useLayoutEffect(() => reset, [open]);
+  function enter(event, activate) {
+    remember(event);
+    if (event.pointerType !== "mouse" || !crossing) return false;
+    if (crossing.owner === owner) {
+      crossing.stop();
+      return false;
+    }
+    crossing.next = { owner, activate };
+    return true;
+  }
+  function leave(event, surface, dismiss) {
+    reset();
+    const start = owner.current;
+    owner.current = null;
+    if (!open || !surface || !start || event.pointerType !== "mouse") return false;
+    const rect = surface.getBoundingClientRect();
+    if (!rect.width || !rect.height) return false;
+    let timer;
+    let last2;
+    const stop = () => {
+      clearTimeout(timer);
+      crossing = null;
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("pointerdown", cancel, true);
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("keydown", cancel, true);
+    };
+    const cancel = () => {
+      stop();
+      dismiss();
+    };
+    const switchHover = () => {
+      const next = crossing.next;
+      cancel();
+      next?.activate();
+    };
+    const move = ({ pointerType, clientX: x, clientY: y }) => {
+      if (pointerType !== "mouse" || last2?.x === x && last2.y === y) return;
+      const bounds = surface.getBoundingClientRect();
+      clearTimeout(timer);
+      if (x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) {
+        last2 = { x, y, arrived: true };
+        return;
+      }
+      if (last2?.arrived || !toward(start, x, y, bounds, surface.dataset.placement)) {
+        switchHover();
+        return;
+      }
+      last2 = { x, y };
+      timer = setTimeout(switchHover, 300);
+    };
+    crossing = { owner, stop, next: null };
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("pointerdown", cancel, true);
+    window.addEventListener("blur", cancel);
+    window.addEventListener("keydown", cancel, true);
+    const point = { pointerType: "mouse", clientX: event.clientX, clientY: event.clientY };
+    timer = setTimeout(() => move(point), 0);
+    return true;
+  }
+  return { enter, remember, leave, reset, crossing: () => crossing?.owner === owner };
+}
+
 // src/client-tool-hover.js
 var HOVER_DWELL_MS = 400;
 var SCROLL_IDLE_MS = 350;
@@ -3143,6 +3231,7 @@ function createToolHover(React32, createPortal3) {
   };
   function ToolHoverAnchor({ disabled, content: content2, children }) {
     const [visible, setVisible] = React32.useState(false);
+    const intent = useHoverIntent(React32, visible && !disabled);
     const anchorRef = React32.useRef(null);
     const previewRef = React32.useRef(null);
     const pending = React32.useRef(null);
@@ -3175,7 +3264,8 @@ function createToolHover(React32, createPortal3) {
       setVisible(true);
     };
     const arm = (event) => {
-      if (disabled || event.pointerType === "touch" || visibleRef.current || pending.current !== null || Date.now() - lastScroll < SCROLL_IDLE_MS) return;
+      if (disabled || event.pointerType === "touch" || Date.now() - lastScroll < SCROLL_IDLE_MS) return;
+      if (intent.enter(event, show) || visibleRef.current || pending.current !== null) return;
       cancelled.current = false;
       pending.current = setTimeout(() => {
         pending.current = null;
@@ -3223,7 +3313,8 @@ function createToolHover(React32, createPortal3) {
         lastPointer.current = [event.clientX, event.clientY];
         if (point === null || point[0] !== event.clientX || point[1] !== event.clientY) arm(event);
       },
-      onPointerLeave: () => {
+      onPointerLeave: (event) => {
+        if (intent.leave(event, previewRef.current, dismiss)) return;
         lastPointer.current = null;
         dismiss();
       },
@@ -14756,12 +14847,16 @@ function createAuthoringView(React32, deps) {
       }
       setMenu({ key: view.candidateKey, mode, step: "root" });
     };
+    const hoverOpen = menuOpen && menu.mode === "hover";
+    const intent = useHoverIntent(React32, hoverOpen);
     const hoverMenu = (event) => {
-      if (event.pointerType === "touch" || menuOpen) return;
+      if (event.pointerType === "touch") return;
+      const activate = () => showMenu("hover");
+      if (intent.enter(event, activate) || menuOpen) return;
       cancelHoverOpen();
       hoverTimer.current = setTimeout(() => {
         hoverTimer.current = void 0;
-        showMenu("hover");
+        activate();
       }, HOVER_DWELL_MS2);
     };
     const menuElement = () => menuBodyRef.current;
@@ -14805,6 +14900,24 @@ function createAuthoringView(React32, deps) {
         anchorRef.current.querySelector(".ptcPlusAuthorButton")?.focus({ preventScroll: true });
       }
     };
+    React32.useLayoutEffect(() => {
+      if (!hoverOpen) return;
+      const button = anchorRef.current?.querySelector(".ptcPlusAuthorButton");
+      const body = menuElement();
+      const surface = body?.closest(".ptcPlusBindingMenu") ?? body;
+      if (!button || !surface) return;
+      let inMenu = false;
+      const track = (event) => {
+        if (event.pointerType !== "mouse") return;
+        if (surface.contains(event.target) || button.contains(event.target)) {
+          inMenu = surface.contains(event.target);
+          intent.reset();
+        } else if (inMenu) hideMenu();
+        else if (!intent.crossing()) intent.leave(event, surface, hideMenu);
+      };
+      window.addEventListener("pointerover", track, true);
+      return () => window.removeEventListener("pointerover", track, true);
+    }, [hoverOpen]);
     React32.useEffect(() => {
       const observer = typeof IntersectionObserver === "function" ? new IntersectionObserver((entries) => review.reachable(entries.some((entry) => entry.isIntersecting))) : void 0;
       if (observer) observer.observe(anchorRef.current);
@@ -14886,7 +14999,13 @@ function createAuthoringView(React32, deps) {
         "aria-haspopup": "menu",
         "aria-expanded": menuOpen,
         onPointerEnter: hoverMenu,
-        onPointerLeave: cancelHoverOpen,
+        onPointerMove: intent.remember,
+        onPointerLeave: (event) => {
+          cancelHoverOpen();
+          const surface = menuElement()?.closest(".ptcPlusBindingMenu") ?? menuElement();
+          if (event.relatedTarget instanceof Node && surface?.contains(event.relatedTarget)) return;
+          intent.leave(event, surface, hideMenu);
+        },
         onKeyDown: (event) => {
           if (["ArrowUp", "ArrowDown"].includes(event.key)) {
             event.preventDefault();
@@ -15091,6 +15210,7 @@ function createAuthoringView(React32, deps) {
       {
         className: "ptcPlusBindingMenuContent",
         ref: menuBodyRef,
+        onPointerEnter: intent.reset,
         // A reopened menu can acquire foreground focus while an earlier write is
         // pending. Recovery follows the live menu, not the initiating operation.
         onFocusCapture: (event) => {
@@ -15135,12 +15255,12 @@ function createAuthoringView(React32, deps) {
         side: "top",
         dense: true,
         listClassName: "ptcPlusBindingMenu",
-        // A hovered menu leaves with the pointer once it leaves the trigger and the
-        // list for the published grace, which re-entering either cancels; click and
-        // keyboard menus stay until dismissed.
-        closeOnPointerLeave: menu !== null && menu.mode === "hover",
+        closeOnPointerLeave: hoverOpen,
         getAnchorRect: menuAnchorRect,
-        onClose: hideMenu,
+        // Ignore the host leave timer only while the mouse is crossing the gap.
+        onClose: () => {
+          if (!intent.crossing()) hideMenu();
+        },
         items: [],
         children: menuContent,
         onSelect: selectMenuItem
@@ -15709,6 +15829,7 @@ function createIndicatorView(React32, deps) {
         showPopover();
       }, HOVER_DWELL_MS3);
     }, [cancelClose, cancelOpen, showPopover]);
+    const intent = useHoverIntent(React32, expanded);
     const scheduleHide = React32.useCallback(() => {
       cancelOpen();
       cancelClose();
@@ -15812,9 +15933,17 @@ function createIndicatorView(React32, deps) {
         "aria-haspopup": "dialog",
         onPointerEnter: (event) => {
           if (event.pointerType === "touch") return;
+          if (intent.enter(event, () => {
+            keyboard.current = false;
+            showPopover();
+          })) return;
           scheduleOpen();
         },
-        onPointerLeave: scheduleHide,
+        onPointerMove: intent.remember,
+        onPointerLeave: (event) => {
+          if (!pinned.current && !keyboard.current && !popoverRef.current?.contains(document.activeElement) && intent.leave(event, popoverRef.current, hidePopover)) return;
+          scheduleHide();
+        },
         // Only a keyboard reader opens the card by focusing the trigger; the focus
         // a click leaves behind must not reopen what the click just toggled.
         onFocus: () => {
@@ -15837,6 +15966,7 @@ function createIndicatorView(React32, deps) {
         titleId,
         popoverRef,
         onEnter: () => {
+          intent.reset();
           cancelOpen();
           cancelClose();
         },

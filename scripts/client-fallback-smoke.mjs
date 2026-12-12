@@ -1632,6 +1632,13 @@ if (values.list) {
         await page.locator('.ptcPlusAuthorButton').hover()
         const hoverMenu = page.locator('.ptcPlusFallbackMenuList')
         await hoverMenu.waitFor()
+        const trigger = await page.locator('.ptcPlusAuthorButton').boundingBox()
+        const menu = await hoverMenu.boundingBox()
+        const edge = menu.y + menu.height
+        assert.ok(edge < trigger.y, 'expected space between menu and trigger')
+        await page.mouse.move(trigger.x + trigger.width / 2, (trigger.y + edge) / 2)
+        await page.waitForTimeout(230)
+        assert.ok(await hoverMenu.isVisible(), 'host grace expired during the crossing')
         await hoverMenu.hover()
         await page.mouse.move(319, 0)
         await page.waitForTimeout(50)

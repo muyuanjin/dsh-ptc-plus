@@ -1,3 +1,5 @@
+import { useHoverIntent } from './client-hover-intent.js'
+
 /**
  * Hover dwell before the card opens: the indicator shares the session header with
  * native actions, so a pointer merely crossing it must not open a card over the
@@ -148,6 +150,7 @@ export function createIndicatorView(React, deps) {
         showPopover()
       }, HOVER_DWELL_MS)
     }, [cancelClose, cancelOpen, showPopover])
+    const intent = useHoverIntent(React, expanded)
     const scheduleHide = React.useCallback(() => {
       cancelOpen()
       cancelClose()
@@ -240,9 +243,15 @@ export function createIndicatorView(React, deps) {
         'aria-expanded': expanded, 'aria-haspopup': 'dialog',
         onPointerEnter: event => {
           if (event.pointerType === 'touch') return
+          if (intent.enter(event, () => { keyboard.current = false; showPopover() })) return
           scheduleOpen()
         },
-        onPointerLeave: scheduleHide,
+        onPointerMove: intent.remember,
+        onPointerLeave: event => {
+          if (!pinned.current && !keyboard.current && !popoverRef.current?.contains(document.activeElement)
+            && intent.leave(event, popoverRef.current, hidePopover)) return
+          scheduleHide()
+        },
         // Only a keyboard reader opens the card by focusing the trigger; the focus
         // a click leaves behind must not reopen what the click just toggled.
         onFocus: () => { if (keyboard.current && !restoringFocus.current) showPopover() },
@@ -256,7 +265,7 @@ export function createIndicatorView(React, deps) {
         globalBindings,
         loadGlobalBinding: id => callUserBindings('load', { id }),
         t, id: popoverId, titleId, popoverRef,
-        onEnter: () => { cancelOpen(); cancelClose() },
+        onEnter: () => { intent.reset(); cancelOpen(); cancelClose() },
         onLeave: scheduleHide,
         onGlobalTab: refreshGlobalBindings,
       }))

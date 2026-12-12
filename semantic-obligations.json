@@ -894,6 +894,7 @@
         "src/client-copy.js",
         "src/client-feature-gates.js",
         "src/client-host-compat.js",
+        "src/client-hover-intent.js",
         "src/client-indicator-view.js",
         "src/client-primitives.js",
         "src/client-repl-view.js",

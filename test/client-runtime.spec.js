@@ -6393,6 +6393,23 @@ async function indicatorFixture() {
   return { runtime, view, trigger, card, expanded: () => trigger.getAttribute('aria-expanded') }
 }
 
+test('the header hover cone follows mouse movement and expires after 300 ms at rest', async () => {
+  const { trigger, card, expanded } = await indicatorFixture()
+  vi.useFakeTimers()
+  const mouse = (clientX, clientY) => ({ pointerType: 'mouse', clientX, clientY })
+  fireEvent.pointerEnter(trigger, mouse(100, 20))
+  await act(() => vi.advanceTimersByTimeAsync(150))
+  card.getBoundingClientRect = () => new DOMRect(0, 100, 200, 80)
+  fireEvent.pointerLeave(trigger, mouse(110, 40))
+  await act(() => vi.advanceTimersByTimeAsync(250))
+  expect(expanded()).toBe('true')
+  fireEvent.pointerMove(document.body, mouse(120, 60))
+  await act(() => vi.advanceTimersByTimeAsync(299))
+  expect(expanded()).toBe('true')
+  await act(() => vi.advanceTimersByTimeAsync(1))
+  expect(expanded()).toBe('false')
+})
+
 test('the header card opens on hover intent and leaves with the pointer', async () => {
   const { runtime, trigger, card, expanded } = await indicatorFixture()
   expect(expanded()).toBe('false')

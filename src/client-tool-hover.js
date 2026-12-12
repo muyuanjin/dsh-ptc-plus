@@ -1,3 +1,5 @@
+import { useHoverIntent } from './client-hover-intent.js'
+
 const HOVER_DWELL_MS = 400
 const SCROLL_IDLE_MS = 350
 
@@ -88,6 +90,7 @@ export function createToolHover(React, createPortal) {
 
   function ToolHoverAnchor({ disabled, content, children }) {
     const [visible, setVisible] = React.useState(false)
+    const intent = useHoverIntent(React, visible && !disabled)
     const anchorRef = React.useRef(null)
     const previewRef = React.useRef(null)
     const pending = React.useRef(null)
@@ -121,8 +124,8 @@ export function createToolHover(React, createPortal) {
       setVisible(true)
     }
     const arm = event => {
-      if (disabled || event.pointerType === 'touch' || visibleRef.current
-        || pending.current !== null || Date.now() - lastScroll < SCROLL_IDLE_MS) return
+      if (disabled || event.pointerType === 'touch' || Date.now() - lastScroll < SCROLL_IDLE_MS) return
+      if (intent.enter(event, show) || visibleRef.current || pending.current !== null) return
       cancelled.current = false
       pending.current = setTimeout(() => {
         pending.current = null
@@ -168,7 +171,11 @@ export function createToolHover(React, createPortal) {
         lastPointer.current = [event.clientX, event.clientY]
         if (point === null || point[0] !== event.clientX || point[1] !== event.clientY) arm(event)
       },
-      onPointerLeave: () => { lastPointer.current = null; dismiss() },
+      onPointerLeave: event => {
+        if (intent.leave(event, previewRef.current, dismiss)) return
+        lastPointer.current = null
+        dismiss()
+      },
       onPointerDownCapture: cancel,
       onKeyDownCapture: event => { if (event.key === 'Escape') cancel() },
       onFocusCapture: event => {

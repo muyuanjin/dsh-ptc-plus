@@ -155,6 +155,8 @@ The workbench runs unsaved source and keeps temporary variables between executio
 
 The **REPL tab** lists the names kept in the session with their definitions, reuse counts, and value previews, and opens the global binding workbench. Hovering a collapsed execution card for 400 ms, or focusing it with the keyboard, shows an excerpt of its recorded source, result, and feature notices, and click, Enter/Space, or tap expands the full content and copies the code; “Preview execution content on hover” under Interface display turns this off.
 
+When you move toward an execution preview, the header REPL card, or the sparkle menu, crossing another trigger keeps the current panel open. Moving outside the triangle between the pointer’s last position and the near edge of the panel switches to the hovered trigger immediately. Pausing inside it for 300 ms also switches triggers.
+
 ![Session state and the global binding workbench in the REPL tab](assets/ptc-plus-repl-workspace-en.png)
 
 The settings window and the sidebar plugin configuration page are the same configuration, grouped like this:

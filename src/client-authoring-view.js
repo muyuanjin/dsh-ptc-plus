@@ -1,3 +1,4 @@
+import { useHoverIntent } from './client-hover-intent.js'
 import { bindingDraftProjection, bindingReviewStatus } from './client-binding-review.js'
 import { bindingModelPreferences } from '../internal/user-binding-model-context.js'
 import { capabilityCommandText } from './client-capabilities-view.js'
@@ -12,8 +13,7 @@ import {
 /**
  * Hover dwell before the composer entry opens its menu. The entry sits inside the
  * composer, so a pointer merely crossing it must not drop a menu over the input;
- * click and keyboard paths stay immediate, and the published Menu owns the close
- * grace for a pointer that leaves the trigger and its list.
+ * click and keyboard paths stay immediate.
  */
 const HOVER_DWELL_MS = 150
 
@@ -175,12 +175,16 @@ export function createAuthoringView(React, deps) {
       setMenu({ key: view.candidateKey, mode, step: 'root' })
     }
     // Touch has no hover: its tap reaches the same menu through the click path.
+    const hoverOpen = menuOpen && menu.mode === 'hover'
+    const intent = useHoverIntent(React, hoverOpen)
     const hoverMenu = event => {
-      if (event.pointerType === 'touch' || menuOpen) return
+      if (event.pointerType === 'touch') return
+      const activate = () => showMenu('hover')
+      if (intent.enter(event, activate) || menuOpen) return
       cancelHoverOpen()
       hoverTimer.current = setTimeout(() => {
         hoverTimer.current = undefined
-        showMenu('hover')
+        activate()
       }, HOVER_DWELL_MS)
     }
     const menuElement = () => menuBodyRef.current
@@ -230,6 +234,26 @@ export function createAuthoringView(React, deps) {
         anchorRef.current.querySelector('.ptcPlusAuthorButton')?.focus({ preventScroll: true })
       }
     }
+    // Some browsers deliver pointerover on the next target without pointerout
+    // on the old one. Reconcile those transitions while a hover menu is open.
+    React.useLayoutEffect(() => {
+      if (!hoverOpen) return
+      const button = anchorRef.current?.querySelector('.ptcPlusAuthorButton')
+      const body = menuElement()
+      const surface = body?.closest('.ptcPlusBindingMenu') ?? body
+      if (!button || !surface) return
+      let inMenu = false
+      const track = event => {
+        if (event.pointerType !== 'mouse') return
+        if (surface.contains(event.target) || button.contains(event.target)) {
+          inMenu = surface.contains(event.target)
+          intent.reset()
+        } else if (inMenu) hideMenu()
+        else if (!intent.crossing()) intent.leave(event, surface, hideMenu)
+      }
+      window.addEventListener('pointerover', track, true)
+      return () => window.removeEventListener('pointerover', track, true)
+    }, [hoverOpen])
     React.useEffect(() => {
       const observer = typeof IntersectionObserver === 'function'
         ? new IntersectionObserver(entries => review.reachable(entries.some(entry => entry.isIntersecting))) : undefined
@@ -312,7 +336,13 @@ export function createAuthoringView(React, deps) {
       title: isHostComponent(Tooltip) || menuOpen || managing || settingsOpen ? undefined : hint,
       'aria-haspopup': 'menu', 'aria-expanded': menuOpen,
       onPointerEnter: hoverMenu,
-      onPointerLeave: cancelHoverOpen,
+      onPointerMove: intent.remember,
+      onPointerLeave: event => {
+        cancelHoverOpen()
+        const surface = menuElement()?.closest('.ptcPlusBindingMenu') ?? menuElement()
+        if (event.relatedTarget instanceof Node && surface?.contains(event.relatedTarget)) return
+        intent.leave(event, surface, hideMenu)
+      },
       onKeyDown: event => {
         if (['ArrowUp', 'ArrowDown'].includes(event.key)) { event.preventDefault(); showMenu('keyboard') }
       },
@@ -449,6 +479,7 @@ export function createAuthoringView(React, deps) {
       ...(quickAccess && catalogError !== null ? [{ id: 'reload', label: t('bindings.reload') }] : []),
     ]
     const menuContent = h('div', { className: 'ptcPlusBindingMenuContent', ref: menuBodyRef,
+      onPointerEnter: intent.reset,
       // A reopened menu can acquire foreground focus while an earlier write is
       // pending. Recovery follows the live menu, not the initiating operation.
       onFocusCapture: event => { catalogFocus.current = event.target },
@@ -482,12 +513,10 @@ export function createAuthoringView(React, deps) {
           ? h(Tooltip, { label: hint, delayMs: 700, disabled: menuOpen || managing || settingsOpen }, starButton) : starButton,
         portal: true, side: 'top', dense: true,
         listClassName: 'ptcPlusBindingMenu',
-        // A hovered menu leaves with the pointer once it leaves the trigger and the
-        // list for the published grace, which re-entering either cancels; click and
-        // keyboard menus stay until dismissed.
-        closeOnPointerLeave: menu !== null && menu.mode === 'hover',
+        closeOnPointerLeave: hoverOpen,
         getAnchorRect: menuAnchorRect,
-        onClose: hideMenu,
+        // Ignore the host leave timer only while the mouse is crossing the gap.
+        onClose: () => { if (!intent.crossing()) hideMenu() },
         items: [], children: menuContent,
         onSelect: selectMenuItem,
       }),

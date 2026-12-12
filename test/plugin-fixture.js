@@ -1,5 +1,5 @@
 import { apply } from '../index.js'
-import { detachedSessionContext } from './host-session-fixture.js'
+import { detachedSessionContext, Session } from './host-session-fixture.js'
 import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { recordedSessionEvents as sessionEvents } from './session-observation-fixture.js'
@@ -580,7 +580,20 @@ export function fixture(config = {}, fixtureOptions = {}) {
     const dispatch = index => entries[index] === undefined
       ? Promise.resolve({ kind: 'enter', messages: [] })
       : entries[index](payload, () => dispatch(index + 1))
-    const decision = await dispatch(0)
+    // Legacy fixtures supply synthetic history through sessionQuery. Plugin
+    // records must still be written by a real Host Session.
+    const writer = Array.isArray(session?.events) ? Session.create(session.id) : undefined
+    let decision
+    if (writer) context.agent.session = writer
+    try {
+      decision = await dispatch(0)
+    } finally {
+      if (writer) {
+        context.agent.session = session
+        const start = session.events.length
+        appendSessionEvents(session, writer.snapshotEvents().map((event, i) => ({ ...event, seq: start + i })))
+      }
+    }
     return { ...result, messages: decision.messages, ptcContexts: decision.messages.flatMap(message => {
       const record = readRuntimeMessage(message)
       return record?.sections ?? (record?.form === 'notice' ? [{ name: record.name, text: record.text }] : [])

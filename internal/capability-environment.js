@@ -16,7 +16,7 @@ import { createCapabilityPlan } from './capability-plan.js'
 import { bindingAdoptionOf } from './binding-adoption.js'
 import { bindingModelPreferences } from './user-binding-model-context.js'
 import { CAPABILITY_ENTRY_ID, capabilityChoiceOf, capabilityRuleOfSelection, capabilitySelectionOf, CAPABILITY_SELECTION_RECORD, CAPABILITY_SELECTION_SCHEMA } from './capability-selection.js'
-import { CAPABILITY_PLAN_FORM, isPtcMessageSource, PTC_MESSAGE_SOURCE_KIND } from './message-sources.js'
+import { CAPABILITY_PLAN_FORM, CAPABILITY_PLAN_RECORD, isPtcMessageSource, planSnapshot, PTC_MESSAGE_SOURCE_KIND } from './message-sources.js'
 import { deepFreeze } from './record-utils.js'
 import { capabilityProfileConfiguration } from './runtime-config.js'
 import { readRuntimeAvailability, readRuntimeMessage } from './runtime-messages.js'
@@ -190,7 +190,7 @@ function refreshMessage(snapshot, id, previous, history, visible) {
   if (!prior?.plan.enabled || !snapshot.plan.enabled) return planMessage(snapshot, id, true)
   const base = previous.source.inventoryId === undefined ? previous
     : earlierPlan(history, previous, id, previous.source.inventoryId)
-  const inventory = base.source.snapshot
+  const inventory = planSnapshot(base, history)
   const reuse = digest(inventory.capabilities) === digest(snapshot.capabilities)
   const incremental = reuse && instructionsVisible(previous, visible, history, snapshot)
     && visible.some(item => item.id === previous.id && messageText(item) === messageText(previous))
@@ -214,17 +214,19 @@ function refreshMessage(snapshot, id, previous, history, visible) {
 function sourcePlan(message, id, history = [], inputsOnly = false) {
   const source = message?.source
   if (source?.kind !== PTC_MESSAGE_SOURCE_KIND || source.form !== CAPABILITY_PLAN_FORM || source.sessionId !== id) return undefined
-  let snapshot = source.snapshot
+  let snapshot = planSnapshot(message, history)
+  if (!snapshot) throw new Error('damaged session capability plan')
   const compact = source.inventoryId !== undefined
   if (compact) {
     if (typeof source.inventoryId !== 'string' || !source.previousId) throw new Error('damaged capability inventory reference')
     const base = earlierPlan(history, message, id, source.inventoryId)
-    if (base.source.inventoryId !== undefined || digest(base.source.snapshot) !== base.source.digest) {
+    const inventory = planSnapshot(base, history)
+    if (base.source.inventoryId !== undefined || !inventory || digest(inventory) !== base.source.digest) {
       throw new Error('damaged capability inventory base')
     }
     const { plan, coverage, ...inputs } = snapshot
-    snapshot = { ...inputs, capabilities: base.source.snapshot.capabilities,
-      ...(coverage === undefined ? {} : { coverage: coverage === null ? base.source.snapshot.coverage : coverage }), plan }
+    snapshot = { ...inputs, capabilities: inventory.capabilities,
+      ...(coverage === undefined ? {} : { coverage: coverage === null ? inventory.coverage : coverage }), plan }
   }
   const generation = ['ptc-capability-environment/v1', 'ptc-capability-environment/v2', 'ptc-capability-environment/v3',
     'ptc-capability-environment/v4', 'ptc-capability-environment/v5'].indexOf(snapshot?.schema)
@@ -406,8 +408,10 @@ export function readCapabilityContextMessage(message, sessionId, history = []) {
     || !['capability-plan', 'capability-navigation', 'capability-descriptions', 'capability-contracts', SUSPENDED_FORM].includes(source.form)
     || message.content?.length !== 1 || message.content[0]?.type !== 'text'
     || typeof message.content[0].text !== 'string' || !message.content[0].text) return undefined
+  let plan
   if (source.form === CAPABILITY_PLAN_FORM) {
-    try { if (!sourcePlan(message, sessionId, history)) return undefined } catch { return undefined }
+    try { plan = sourcePlan(message, sessionId, history) } catch { return undefined }
+    if (!plan) return undefined
   }
   if (source.form === 'capability-contracts'
     && !readContractUpdate(message, source.snapshot?.planDigest, sessionId)) return undefined
@@ -416,7 +420,7 @@ export function readCapabilityContextMessage(message, sessionId, history = []) {
     || source.entries.length === 0 || source.entries.some(id => typeof id !== 'string' || !id)
     || new Set(source.entries).size !== source.entries.length)) return undefined
   return { form: source.form, ...(source.form === CAPABILITY_PLAN_FORM
-    ? { enabled: source.snapshot.plan.enabled, settings: source.snapshot.settings } : {}),
+    ? { enabled: plan.plan.enabled, settings: plan.settings } : {}),
     sections: [{ name: `tools:ptc-plus-${source.form}`, text: message.content[0].text }] }
 }
 
@@ -1017,13 +1021,26 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       event.type === 'user/message' && event.data?.id === message.id)
       || (agent.session.deriveMessages?.() ?? []).some(item => item.id === message.id))
   }
+  function delivery(session, message) {
+    const { snapshot, ...source } = message.source
+    if (!snapshot) return message
+    const reference = { ...message, source: { ...source, record: 1, enabled: snapshot.plan.enabled } }
+    const previous = planSnapshot(reference, sessionEvents(session))
+    if (!previous || digest(previous) !== digest(snapshot)) {
+      if (!appendRecord) throw new Error('ptc-plus: capability plans require the public plugin-record writer')
+      appendRecord(session, CAPABILITY_PLAN_RECORD, {
+        messageId: message.id, sessionId: source.sessionId, digest: source.digest, snapshot,
+      })
+    }
+    return reference
+  }
   function publishPlan(agent, message, signal) {
     signal?.throwIfAborted()
     if (typeof agent.session.append !== 'function') throw new Error('ptc-plus: capability plans require the public Session.append surface')
     // The Host establishes its protected system head before accepting first-step
     // messages. Preparation must not create that head or precede it on the surface.
     if (!sessionEvents(agent.session).some(event => event.type === 'system/message')) return
-    agent.session.append('user/message', message, { surfaceOp: 'append' })
+    agent.session.append('user/message', delivery(agent.session, message), { surfaceOp: 'append' })
   }
   /**
    * A session capability choice is a record, not a plan edit and not a message.
@@ -2237,7 +2254,9 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       const initial = !sessionEvents(payload.agent.session).some(event => event.type === 'assistant/message'
         || event.type === 'tool/result'
         || event.type === 'user/message' && !isPtcMessageSource(event.data?.source))
-      return { ...decision, messages: initial ? [...additions, ...messages] : [...messages, ...additions] }
+      const ordered = initial ? [...additions, ...messages] : [...messages, ...additions]
+      return { ...decision, messages: ordered.map(message => message === state.message
+        ? delivery(payload.agent.session, message) : message) }
     },
     admitted(exec) {
       // Host tokens correlate immutable call identity through mutable wrappers.

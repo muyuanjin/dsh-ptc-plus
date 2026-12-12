@@ -30,6 +30,8 @@ import { ToolRuntime, defineTool } from '@deepseek-ai/dsh-tools'
 import { renderToolsSdk } from '../internal/host-tool-sdk.js'
 import { createCapabilityEnvironment as createEnvironment, capabilityPlanText, capabilityPlanTextFromMessage, CAPABILITY_PLAN_FORM, readCapabilityContextMessage, sessionCapabilitySettings } from '../internal/capability-environment.js'
 import { capabilityInspect, capabilitySearch, toolCapabilityMetadata, toolSdkSchemas } from '../internal/program-bindings.js'
+import { planSnapshot, CAPABILITY_PLAN_RECORD } from '../internal/message-sources.js'
+import { appendSessionPluginRecord } from '../internal/session-events.js'
 import { appendOnlySession } from './plugin-fixture.js'
 import { BINDING_ADOPTION_SCHEMA, bindingAdoptionMessage } from '../internal/binding-adoption.js'
 import { CAPABILITY_SELECTION_FORM, CAPABILITY_SELECTION_RECORD, CAPABILITY_SELECTION_SCHEMA, capabilitySelectionMessage, capabilitySelectionOf } from '../internal/capability-selection.js'
@@ -39,9 +41,22 @@ import { runtimeAvailabilityMessage } from '../internal/runtime-messages.js'
 import { capabilityProfileConfiguration, resolveConfig } from '../internal/runtime-config.js'
 import { CapabilityStatisticsStore } from '../internal/capability-statistics-store.js'
 
-// Repository test readers supply the immutable public-query cut; production
-// observes it through sessionQuery rather than deprecated synchronous readers.
-const createCapabilityEnvironment = options => createEnvironment({ ...options,
+// Reconstruct a historical inline delivery for migration and corruption fixtures.
+function inlinePlan(message, events) {
+  const snapshot = planSnapshot(message, events)
+  assert.ok(snapshot)
+  const { record, enabled, ...source } = message.source
+  return { ...message, source: { ...source, snapshot } }
+}
+
+const createCapabilityEnvironment = options => createEnvironment({
+  appendRecord(session, type, data) {
+    if (!Array.isArray(session.events)) return appendSessionPluginRecord(session, type, data)
+    const seq = session.events.length
+    session.appendEvent({ type, seq, data, ignorable: true })
+    return seq
+  },
+  ...options,
   sessionHistoryForAgent: async agent => ({ events: agent.session.snapshotEvents?.() ?? agent.session.events ?? [] }),
 })
 
@@ -881,8 +896,8 @@ test('live and cold session catalog reads state one face and the same recorded v
     'only a later registration may be missing from the frozen face')
   assert.deepEqual(coldIds.filter(id => !liveIds.includes(id)), [], 'the frozen face states no capability the live scope lacks')
   // The record the plan froze is exactly the row set: not a subset the read chose.
-  const frozen = session.snapshotEvents().filter(event => event.data?.source?.form === CAPABILITY_PLAN_FORM)
-    .at(-1).data.source.snapshot.capabilities
+  const frozen = session.snapshotEvents().filter(event => event.type === CAPABILITY_PLAN_RECORD)
+    .at(-1).data.snapshot.capabilities
   assert.deepEqual(cold.rows.filter(row => row.kind === 'capability').map(row => row.id), frozen.map(capability => capability.id))
   const recorded = rows => rows.filter(row => row.kind === 'capability').map(row => ({ id: row.id, session: row.session }))
   assert.deepEqual(recorded(cold.rows), recorded(observed.rows))
@@ -937,8 +952,8 @@ test('the cold read refuses only a record that froze no inventory', async t => {
     t.after(() => env.dispose())
     await acceptPreparation(env, agents[0], [])
     const live = await env.describeSessionCatalog({ sessionId: session.id }, agents[0].signal)
-    const frozen = session.snapshotEvents().filter(event => event.data?.source?.form === CAPABILITY_PLAN_FORM)
-      .at(-1).data.source.snapshot
+    const frozen = session.snapshotEvents().filter(event => event.type === CAPABILITY_PLAN_RECORD)
+      .at(-1).data.snapshot
     agents.length = 0
     try {
       return { live, frozen, cold: await env.describeSessionCatalog({ sessionId: session.id }) }
@@ -1002,8 +1017,8 @@ test('a recorded plan that froze no inventory states no face and fails the read'
       capabilityBudgetBytes: 4096, capabilityDirectoryBytes: 4096, capabilityRecoveryBytes: 4096, modelPreviewTokens: 128 } })
   t.after(() => env.dispose())
   await acceptPreparation(env, agents[0], [])
-  const frozen = session.snapshotEvents().filter(event => event.data?.source?.form === CAPABILITY_PLAN_FORM)
-    .at(-1).data.source.snapshot
+  const frozen = session.snapshotEvents().filter(event => event.type === CAPABILITY_PLAN_RECORD)
+    .at(-1).data.snapshot
   assert.deepEqual(frozen.capabilities, [], 'the fixture must reach the composition that froze no inventory')
   const live = await env.describeSessionCatalog({ sessionId: session.id }, agents[0].signal)
   assert.deepEqual(live.rows.map(row => row.id), ['tools.probe'], 'the live scope still declares what was supplied')
@@ -1522,7 +1537,7 @@ test('pre-session capability changes are records taken at once and publish no pl
   assert.equal(plans[0].source.refresh, false)
   assert.match(plans[0].content[0].text, /^PTC Plus session capability environment:/)
   assert.doesNotMatch(plans[0].content[0].text, /refreshed|replaces the preceding/)
-  assert.equal(plans[0].source.snapshot.plan.entries.find(entry => entry.id === 'tools.probe').selection, 'on-demand')
+  assert.equal(planSnapshot(plans[0], agent.session.snapshotEvents()).plan.entries.find(entry => entry.id === 'tools.probe').selection, 'on-demand')
 })
 
 test('a session that decides before its first step writes a record the released format accepts', async t => {
@@ -1676,6 +1691,9 @@ test('a session whose choices live only in its delivered plan keeps them after t
   await settle(writing, agent)
   const events = structuredClone(agent.session.snapshotEvents())
   const plan = events.findLast(event => event.data?.source?.form === CAPABILITY_PLAN_FORM)
+  for (const event of events) {
+    if (event.data?.source?.form === CAPABILITY_PLAN_FORM) event.data = inlinePlan(event.data, events)
+  }
   assert.deepEqual(plan.data.source.snapshot.sessionOverrides, { 'tools.probe': 'closed', 'tools.other': 'full' })
   // 0.5.4 and earlier never appended a record: their log states the same decisions
   // only in the snapshot it delivered. Both logs below are that one session, one per
@@ -1779,7 +1797,7 @@ test('a session whose choices live only in its delivered plan keeps them after t
   const dimensionEvents = structuredClone(dimensionAgent.session.snapshotEvents())
   const dimensionPlan = dimensionEvents.findLast(event => event.data?.source?.form === CAPABILITY_PLAN_FORM)
   // This build wrote that decision in the compact spelling the saved configuration uses.
-  assert.deepEqual(dimensionPlan.data.source.snapshot.sessionOverrides, { 'tools.probe': 'closed' })
+  assert.deepEqual(planSnapshot(dimensionPlan.data, dimensionEvents).sessionOverrides, { 'tools.probe': 'closed' })
   // The other spelling of the same decision, composed from the plan's own saved inputs so
   // it is a plan this build can validate: 0.5.4 stored the dimension rule, not the word.
   const dimensionSnapshot = dimensionStateWritten.snapshot
@@ -1831,7 +1849,7 @@ test('a delivered plan that disagrees with the session record is recomposed from
   agent.runMaintenance = operation => operation(agent.signal)
   await acceptPreparation(writing, agent, hostSections)
   const delivered = agent.session.snapshotEvents().findLast(event => event.data?.source?.form === CAPABILITY_PLAN_FORM)
-  assert.deepEqual(delivered.data.source.snapshot.sessionOverrides, {}, 'the delivered plan states no session choice yet')
+  assert.deepEqual(planSnapshot(delivered.data, agent.session.snapshotEvents()).sessionOverrides, {}, 'the delivered plan states no session choice yet')
   await writing.change(agent, { scope: 'session', id: 'tools.probe', selection: 'closed' }, agent.signal)
   // The process that reads the record again holds a different saved configuration.
   const nextPolicy = JSON.parse(CONFIG_DEFAULTS.capabilityPolicy)
@@ -1842,7 +1860,7 @@ test('a delivered plan that disagrees with the session record is recomposed from
   t.after(() => restarted.dispose())
   const state = await restarted.prepare(restored, hostSections)
   assert.deepEqual(state.snapshot.sessionOverrides, { 'tools.probe': 'closed' })
-  assert.deepEqual(state.snapshot.sourceSettings, delivered.data.source.snapshot.sourceSettings,
+  assert.deepEqual(state.snapshot.sourceSettings, planSnapshot(delivered.data, agent.session.snapshotEvents()).sourceSettings,
     'the composition states the inputs the record was applied to, not the ones this process holds')
   assert.equal(state.snapshot.plan.entries.find(entry => entry.id === 'tools.other').selection, 'full')
   assert.equal(state.message.source.refresh, true, 'the replacement says it replaces the plan it disagrees with')
@@ -1868,7 +1886,7 @@ test('successful first-session refresh receipts retain the refreshed source afte
   await cold.prepare(restored, [])
   assert.equal(cold.describe(restored).effective.entries.find(item => item.id === 'tools.probe').selection, 'full')
   const entered = await cold.preStep({ agent: restored, signal: restored.signal }, async () => ({ kind: 'enter', messages: [] }))
-  assert.equal(entered.messages[0].source.snapshot.settings.manual.overrides['tools.probe'], 'full',
+  assert.equal(planSnapshot(entered.messages[0], restored.session.snapshotEvents()).settings.manual.overrides['tools.probe'], 'full',
     'the cold start restores the composition the refresh made, not the configuration it now sees')
   assert.equal(entered.messages[0].source.refresh, false)
 })
@@ -2272,6 +2290,26 @@ async function settle(env, agent) {
   return state
 }
 
+test('large capability snapshots stay outside injected messages and require preceding evidence', async t => {
+  const agent = agentFor(Session.create('large-plan-record'))
+  const tool = { ...schema('bulk'), description: 'Private inventory detail '.repeat(16000) }
+  const env = createCapabilityEnvironment({ ctx: {}, config: config(), toolSchemasForAgent: () => [tool] })
+  t.after(() => env.dispose())
+  const state = await acceptPreparation(env, agent, [])
+  const events = JSON.parse(JSON.stringify(agent.session.snapshotEvents()))
+  const record = events.find(event => event.type === CAPABILITY_PLAN_RECORD)
+  assert.equal(record.ignorable, true)
+  assert.equal(record.surfaceOp, undefined)
+  assert.ok(JSON.stringify(record.data.snapshot).length > 365952)
+  const message = events.find(event => event.type === 'user/message' && event.data.id === state.message.id).data
+  assert.equal(message.source.snapshot, undefined)
+  assert.ok(JSON.stringify(message.source).length < 512)
+  assert.equal(capabilityPlanTextFromMessage(message, agent.id, events), state.message.content[0].text)
+  assert.equal(readCapabilityContextMessage(message, agent.id, [events.at(-1), record]), undefined)
+  assert.equal(readCapabilityContextMessage(message, agent.id, []), undefined)
+  assert.equal(capabilityPlanTextFromMessage(inlinePlan(message, events), agent.id), message.content[0].text)
+})
+
 test('Web refresh names both tools and reuses one inventory across changes and cold restore', async t => {
   const agent = agentFor(Session.create('web-refresh'))
   agent.runMaintenance = operation => operation(agent.signal)
@@ -2296,7 +2334,7 @@ test('Web refresh names both tools and reuses one inventory across changes and c
   const altered = structuredClone(opened.message)
   altered.content[0].text += ' extra'
   assert.equal(readCapabilityContextMessage(altered, agent.id, history), undefined)
-  history.find(event => event.data?.id === initial.message.id).data.source.snapshot.capabilities.pop()
+  history.find(event => event.data?.messageId === initial.message.id).data.snapshot.capabilities.pop()
   assert.equal(readCapabilityContextMessage(opened.message, agent.id, history), undefined)
   env.reconfigure(closed)
   const again = await env.refresh(agent, [], agent.signal)
@@ -2687,6 +2725,7 @@ test('unknown local prototype format is rejected as recovery evidence without a 
   snapshot.schema = 'ptc-capability-environment/v3'
   const events = JSON.parse(JSON.stringify(agent.session.snapshotEvents()))
   const original = events.find(event => event.data?.source?.form === 'capability-plan')
+  original.data = inlinePlan(original.data, events)
   original.data.source.snapshot = snapshot
   original.data.source.digest = createHash('sha256').update(JSON.stringify(snapshot)).digest('hex')
   const warnings = []
@@ -2712,6 +2751,7 @@ for (const missing of ['sourceSettings', 'sessionOverrides', 'manual']) test(`da
   await settle(env, agent)
   const events = structuredClone(agent.session.snapshotEvents())
   const original = events.findLast(event => event.data?.source?.form === 'capability-plan')
+  original.data = inlinePlan(original.data, events)
   assert.equal(original.data.source.snapshot.schema, 'ptc-capability-environment/v2')
   if (missing === 'manual') original.data.source.snapshot.sourceSettings.manual = null
   else delete original.data.source.snapshot[missing]
@@ -4272,7 +4312,9 @@ for (const damage of ['missing', 'wrong-type', 'historical', 'plan-mismatch']) t
   const env = createCapabilityEnvironment({ ctx: {}, config: composedConfig(null, { capabilityContextEnabled: false }), toolSchemasForAgent: () => [schema('probe')] })
   t.after(() => env.dispose()); await acceptPreparation(env, agent, [])
   const events = JSON.parse(JSON.stringify(agent.session.snapshotEvents()))
-  const source = events.find(event => event.data?.source?.form === 'capability-plan').data.source
+  const plan = events.find(event => event.data?.source?.form === 'capability-plan')
+  plan.data = inlinePlan(plan.data, events)
+  const source = plan.data.source
   const snapshot = source.snapshot
   if (damage === 'plan-mismatch') snapshot.plan.catalogText = 'unproved catalog'
   else if (damage === 'historical') { snapshot.schema = 'ptc-capability-environment/v3'; snapshot.plan.schema = 'ptc-capability-plan/v2' }

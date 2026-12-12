@@ -6,6 +6,13 @@ Withdrawals are counted without disclosing closed names. An incremental
 notice relies on visible instructions. When those instructions are unavailable
 or changed, the refresh includes the complete current plan.
 
+Before handing a plan to the Host, PTC Plus writes its snapshot through
+`appendPluginRecord` as `plugin:ptc-plus/capability-plan`. The delivered source
+identifies the record by session, message ID and digest. Only an accepted
+message activates a plan. A rejected proposal can leave an unreferenced
+record, which retries with the same message and snapshot can reuse. The
+record has no surface operation. Old inline snapshots remain readable.
+
 An unchanged inventory is referenced by the ID of a full plan in the same
 session after the last disablement. The refresh retains its own settings and
 selection evidence. A null coverage field reuses the base statistics. Replay

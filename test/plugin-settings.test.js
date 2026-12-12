@@ -741,7 +741,7 @@ test('plugin disable clears committed declarations and re-enable reconciles curr
     return messages.flatMap(message => {
       const runtime = readRuntimeMessage(message)
       if (runtime) return [runtime]
-      const capability = readCapabilityContextMessage(message, agent.session.id)
+      const capability = readCapabilityContextMessage(message, agent.session.id, agent.session.snapshotEvents())
       assert.equal(capability?.form, 'capability-plan', 'Every extra message must be a valid frozen capability plan.')
       plans.push(capability)
       return []

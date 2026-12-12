@@ -15,6 +15,23 @@ export function isPtcMessageSource(source) {
  * recognize a delivered plan without importing the producer that composes one.
  */
 export const CAPABILITY_PLAN_FORM = 'capability-plan'
+export const CAPABILITY_PLAN_RECORD = 'plugin:ptc-plus/capability-plan'
+
+/** Read only evidence preceding the delivery. An unaccepted proposal has no authority. */
+export function planSnapshot(message, events) {
+  const source = message?.source
+  if (source?.record === undefined) return source?.snapshot
+  if (source.record !== 1 || source.snapshot !== undefined || !message.id) return undefined
+  const end = events.findIndex(event => event.type === 'user/message' && event.data?.id === message.id)
+  for (let i = (end < 0 ? events.length : end) - 1; i >= 0; i--) {
+    const event = events[i]
+    if (event.type !== CAPABILITY_PLAN_RECORD || event.ignorable !== true || event.data?.messageId !== message.id) continue
+    const record = event.data
+    if (record.sessionId === source.sessionId && record.digest === source.digest
+      && record.snapshot?.plan?.enabled === source.enabled) return record.snapshot
+    return undefined
+  }
+}
 
 /**
  * The record a surface statement becomes when it may no longer occupy the surface.

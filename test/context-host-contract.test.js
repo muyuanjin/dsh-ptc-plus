@@ -37,6 +37,7 @@ import { appendRunCodeCall, appendRunCodeResult } from './plugin-fixture.js'
 import * as ptcPlus from '../index.js'
 import { CapabilityStatisticsStore } from '../internal/capability-statistics-store.js'
 import { readCapabilityCommandReceipt } from '../internal/capability-command-receipt.js'
+import { planSnapshot } from '../internal/message-sources.js'
 import { CAPABILITY_PLAN_FORM, createCapabilityEnvironment } from '../internal/capability-environment.js'
 import { CAPABILITY_SELECTION_SCHEMA, capabilitySelectionMessage } from '../internal/capability-selection.js'
 import { hostProgramToolDefinitions, hostTransportDefinition } from '../internal/host-tool-sdk.js'
@@ -124,10 +125,13 @@ async function recordedPlanMessage(t, { sessionId, schemas, sections = [] }) {
   const decision = await env.preStep({ agent, signal: agent.signal }, async () => ({ kind: 'enter', messages: [] }))
   const plan = decision.messages.find(message => message.source?.form === CAPABILITY_PLAN_FORM)
   assert.ok(plan, 'the fixture session must record a capability plan')
-  return plan
+  return [...session.snapshotEvents(), { type: 'user/message', seq: session.seq, data: plan }]
 }
 
-const planEvent = message => ({ type: 'user/message', seq: 0, data: message })
+function latestPlan(session) {
+  const events = session.snapshotEvents()
+  return planSnapshot(events.findLast(event => event.data?.source?.form === CAPABILITY_PLAN_FORM)?.data, events)
+}
 
 for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, false], [true, true]]) {
   test(`PTC delegates through injected Host spawn and fork tools with statistics ${statisticsEnabled ? 'enabled' : 'disabled'}${incompleteSkills ? ' and incomplete Skill discovery after child completion' : ''}`, async t => {
@@ -551,8 +555,7 @@ test('a real step admits one capability set and every model-visible projection s
     members: named(probes[step].members),
     explorable: named(probes[step].tree.find(entry => entry[0] === 'tools')?.[1] ?? []),
   })
-  const planEntries = () => agent.session.snapshotEvents().filter(event => event.data?.source?.form === 'capability-plan')
-    .at(-1)?.data.source.snapshot.plan.entries?.map(entry => entry.id) ?? []
+  const planEntries = () => latestPlan(agent.session).plan.entries?.map(entry => entry.id) ?? []
   await turn('first')
   probes.push(readProbe())
   assert.deepEqual(errors, [])
@@ -746,8 +749,7 @@ test('the resource server directory states the operations the step delivers, not
   const systemText = index => effectiveSystemText(requests[index])
   const sdkNames = value => new Set([...value.matchAll(/^ {2}([A-Za-z_$][A-Za-z0-9_$]*):/gmu)].map(match => match[1]))
   const declares = index => [...sdkNames(systemText(index))].some(name => operations.includes(name))
-  const planEntries = () => agent.session.snapshotEvents().filter(event => event.data?.source?.form === 'capability-plan')
-    .at(-1)?.data.source.snapshot.plan.entries?.map(entry => entry.id) ?? []
+  const planEntries = () => latestPlan(agent.session).plan.entries?.map(entry => entry.id) ?? []
   await turn('first')
   assert.deepEqual(errors, [])
   for (const step of [0, 1]) {
@@ -862,7 +864,7 @@ test('a recorded server closure withdraws the rows, the guidance and the directo
   const deliveredPlan = () => agent.session.snapshotEvents().filter(event => event.data?.source?.form === 'capability-plan')
     .at(-1)?.data
   /** What the delivered plan states for one identity. */
-  const planRow = id => deliveredPlan()?.source.snapshot.plan.entries?.find(entry => entry.id === id)
+  const planRow = id => latestPlan(agent.session).plan.entries?.find(entry => entry.id === id)
   await turn('first')
   probes.push(readProbe())
   assert.deepEqual(errors, [])
@@ -1107,7 +1109,7 @@ test('session catalog reports a globally enabled binding entry as a v2 row throu
   // binding rows, so the recorded plan declares no capability.
   const plan = await recordedPlanMessage(t, { sessionId: 'entry-binding-session', schemas: [] })
   ctx.provide('sessionQuery', { observeSession: async () => ({ header: { cwd: process.cwd() }, cursor: 1,
-    events: [planEvent(plan)], [Symbol.dispose]() {} }) })
+    events: plan, [Symbol.dispose]() {} }) })
   const operations = new Map()
   ctx.provide('ptcPlusRpc', { register(contract, handler) {
     operations.set(contract.service, handler); return () => operations.delete(contract.service)
@@ -1143,7 +1145,7 @@ test('the session catalogue and /capabilities list state the same ids for a sess
   new SessionProjectionRegistry(ctx)
   ctx.agents.list = () => []
   ctx.provide('sessionQuery', { observeSession: async () => ({ header: session.header, cursor: 0,
-    events: [planEvent(plan)], [Symbol.dispose]() {} }) })
+    events: plan, [Symbol.dispose]() {} }) })
   const operations = new Map()
   ctx.provide('ptcPlusRpc', { register(contract, handler) {
     operations.set(contract.service, handler); return () => operations.delete(contract.service)
@@ -1178,7 +1180,7 @@ test('the session catalogue and /capabilities list state the same dimensions for
   // The record carries a tool the Host's registry does not declare: the row set below
   // can only come from the frozen plan.
   const plan = await recordedPlanMessage(t, { sessionId, schemas: ['probe', 'preset_only'] })
-  const events = [planEvent(plan), { type: 'user/message', seq: 1, data: capabilitySelectionMessage({ schema: CAPABILITY_SELECTION_SCHEMA,
+  const events = [...plan, { type: 'user/message', seq: plan.length, data: capabilitySelectionMessage({ schema: CAPABILITY_SELECTION_SCHEMA,
     choices: { 'tools.probe': { disclosure: 'full' } } }) }]
   const { ctx } = host(t, 'ptc')
   new AgentRegistry(ctx)

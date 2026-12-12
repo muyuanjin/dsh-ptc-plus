@@ -53,14 +53,15 @@ test('permits only validated enabled capability plans matching the resolved A/B 
     { surfaceOp: 'append' })
   for (const message of accepted.messages) session.append('user/message', message, { surfaceOp: 'append' })
   const plan = session.snapshotEvents().find(event => event.data?.source?.form === 'capability-plan')
-  const events = [{ type: 'session', id: session.id }, plan, { type: 'request/header', seq: 2 }]
+  const record = session.snapshotEvents().find(event => event.data?.messageId === plan.data.id)
+  const events = [{ type: 'session', id: session.id }, record, plan, { type: 'request/header', seq: plan.seq + 1 }]
   const injections = initialInjections(events, 'workspace')
   assert.equal(injections[0].treatment, 'capability-environment')
   assert.equal(injections[0].bytes, Buffer.byteLength(injections[0].text))
   const audits = { headerAudit: { failures: [], headers: [] }, systemAudit: { failures: [], system: '' },
     contextAudit: { failures: [] }, injections,
     facts: { failures: [], calls: new Map(), results: new Map(), finalAnswer: 'done', timeline: [], finalTurn: { data: { reason: { kind: 'completed' } } } } }
-  const settings = events[1].data.source.snapshot.settings
+  const settings = record.data.snapshot.settings
   const expected = { variant: 'plugin', capabilityManagementEnabled: true, capabilitySettings: settings, model: 'model', cwd: 'workspace' }
   const relevant = options => assertTrajectoryInvariants(events, options, audits).failures.filter(failure => /initial context|initial capability/.test(failure))
   assert.deepEqual(relevant(expected), [])
@@ -73,7 +74,7 @@ test('permits only validated enabled capability plans matching the resolved A/B 
   assert.match(relevant({ ...expected, capabilityManagementEnabled: false }).join('\n'), /resolved capability management/)
   assert.match(relevant({ ...expected, variant: 'baseline' }).join('\n'), /resolved capability management/)
   const forged = structuredClone(events)
-  forged[1].data.content[0].text += 'unapproved context'
+  forged[2].data.content[0].text += 'unapproved context'
   assert.equal(initialInjections(forged, 'workspace')[0].treatment, undefined)
   const plugin = rows(false)
   const baseline = rows(true)

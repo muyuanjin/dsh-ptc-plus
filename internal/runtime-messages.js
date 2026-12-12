@@ -62,7 +62,8 @@ export function projectRuntimeAvailability(messages, active, computationDeclared
     const recognized = isPtcMessageSource(message?.source) ? readRuntimeMessage(message) : undefined
     return isPtcMessageSource(message?.source)
       && (['capability-navigation', 'capability-descriptions', 'capability-contracts'].includes(message.source.form)
-        || message.source.form === 'capability-plan' && message.source.snapshot?.plan?.enabled === true
+        || message.source.form === 'capability-plan' && (message.source.record === 1
+          ? message.source.enabled === true : message.source.snapshot?.plan?.enabled === true)
         || recognized?.form === 'catalog' && recognized.sections.length > 0)
   })
   return declared ? runtimeAvailabilityMessage('disabled') : undefined

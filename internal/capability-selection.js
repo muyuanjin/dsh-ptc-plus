@@ -1,5 +1,5 @@
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { CAPABILITY_PLAN_FORM, isPtcMessageSource, PTC_MESSAGE_SOURCE_KIND, RETIRED_SURFACE_RECORD } from './message-sources.js'
+import { CAPABILITY_PLAN_FORM, isPtcMessageSource, planSnapshot, PTC_MESSAGE_SOURCE_KIND, RETIRED_SURFACE_RECORD } from './message-sources.js'
 import { CAPABILITY_DISCLOSURES } from './capability-policy.js'
 
 /**
@@ -258,8 +258,9 @@ function planChoice(override) {
  * reason a record is: it supersedes what came before it and this build cannot
  * say what it decided.
  */
-function planSelection(message) {
-  const snapshot = message?.source?.snapshot
+function planSelection(message, events) {
+  const snapshot = planSnapshot(message, events)
+  if (message?.source?.record !== undefined && !snapshot) return Object.freeze({ state: 'unreadable' })
   const overrides = snapshot?.sessionOverrides
   // A snapshot that states no choices at all (the v1 generation) recorded nothing to
   // migrate. One that states them in a shape this vocabulary cannot read is
@@ -321,7 +322,7 @@ export function capabilitySelectionOf(events, sessionId) {
       && (sessionId === undefined || source.sessionId === sessionId)) delivered = event.data
   }
   const recorded = classifyCapabilitySelection(records)
-  return recorded.state === 'none' ? planSelection(delivered) : recorded
+  return recorded.state === 'none' ? planSelection(delivered, events) : recorded
 }
 
 /** The choice this session recorded for one entry, or `undefined` when it recorded none. */

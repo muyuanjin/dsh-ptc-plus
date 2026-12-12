@@ -55,14 +55,15 @@ test('accounts for capability plans, navigation and recovered descriptions with 
     { surfaceOp: 'append' })
   for (const message of accepted.messages) session.append('user/message', message, { surfaceOp: 'append' })
   const committed = session.snapshotEvents().find(event => event.data?.source?.form === 'capability-plan')
-  const plan = { ...committed, seq: 0 }
+  const plan = { ...committed, seq: 1 }
   const message = (form, text, extra = {}) => createUserMessage({ source: { kind: 'plugin:ptc-plus', form, ...extra },
     content: [{ type: 'text', text }] })
-  const navigation = { type: 'user/message', seq: 1, time: 1, surfaceOp: 'append', data: message('capability-navigation', 'Discover with capabilities.search.') }
-  const descriptions = { type: 'user/message', seq: 2, time: 2, surfaceOp: 'append',
+  const navigation = { type: 'user/message', seq: 2, time: 1, surfaceOp: 'append', data: message('capability-navigation', 'Discover with capabilities.search.') }
+  const descriptions = { type: 'user/message', seq: 3, time: 2, surfaceOp: 'append',
     data: message('capability-descriptions', 'Complete probe contract.', { entries: ['tools.probe'] }) }
   const header = { type: 'session', id: session.id }
-  const events = [header, plan, navigation, descriptions, { type: 'request/header', seq: 3 }]
+  const record = session.snapshotEvents().find(event => event.data?.messageId === plan.data.id)
+  const events = [header, record, plan, navigation, descriptions, { type: 'request/header', seq: 4 }]
   const forms = ['capability-plan', 'capability-navigation', 'capability-descriptions']
   const config = { allowed: forms.map(form => ({ name: `tools:ptc-plus-${form}`, maxChars: 4096 })), maxSnapshotChars: 4096 }
   const audit = auditRuntimeContexts(events, config)
@@ -74,14 +75,14 @@ test('accounts for capability plans, navigation and recovered descriptions with 
   bounded.allowed[2].maxChars = 1
   assert.match(auditRuntimeContexts(events, bounded).failures.join('\n'), /budget is 1/)
   const corrupt = structuredClone(events)
-  corrupt[1].data.source.digest = 'damaged'
+  corrupt[2].data.source.digest = 'damaged'
   assert.match(auditRuntimeContexts(corrupt, config).failures.join('\n'), /malformed PTC runtime message/)
-  assert.match(auditRuntimeContexts([...events, { ...navigation, seq: 4 }], config).failures.join('\n'), /repeats an unchanged/)
-  const replacement = { type: 'user/message', seq: 4, time: 4,
+  assert.match(auditRuntimeContexts([...events, { ...navigation, seq: 5 }], config).failures.join('\n'), /repeats an unchanged/)
+  const replacement = { type: 'user/message', seq: 5, time: 4,
     data: createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Compacted.' }] }),
-    surfaceOp: { op: 'replace', startSeq: 1, endSeq: 2 }, sourceEventSeqs: [1, 2] }
-  const recovered = auditRuntimeContexts([...events, replacement, { ...navigation, seq: 5 },
-    { ...descriptions, seq: 6 }, { type: 'request/header', seq: 7 }], config)
+    surfaceOp: { op: 'replace', startSeq: 2, endSeq: 3 }, sourceEventSeqs: [2, 3] }
+  const recovered = auditRuntimeContexts([...events, replacement, { ...navigation, seq: 6 },
+    { ...descriptions, seq: 7 }, { type: 'request/header', seq: 8 }], config)
   assert.deepEqual(recovered.failures, [])
   assert.equal(recovered.requests.at(-1).sections.length, 3)
 })
@@ -1437,6 +1438,7 @@ test('rejects a replanned capability plan when the scenario forbids plan updates
   assert.ok(frozen !== undefined && replanned !== undefined && frozen.content[0].text !== replanned.content[0].text)
   const events = [
     { type: 'session', id: session.id },
+    ...session.snapshotEvents(),
     { type: 'user/message', seq: 1, data: frozen },
     { type: 'request/header', seq: 2 },
     { type: 'user/message', seq: 3, data: replanned },

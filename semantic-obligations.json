@@ -678,6 +678,7 @@
         "immutable read model without runtime authority",
         "closed compiled members and empty shared loaders",
         "stable restored and refreshed plans",
+        "initial and refreshed plan messages omit snapshots and recover them only from matching preceding plugin records, with inline legacy replay preserved",
         "refresh messages identify changed selections and reuse verified same-session inventory across cold restore, with visible contract evidence required for incremental delivery",
         "persistent expanded and used API evidence",
         "ordered surface description deduplication",

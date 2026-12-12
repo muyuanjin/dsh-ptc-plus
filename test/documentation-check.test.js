@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { documentationChanges, isDocumentationPath, verifyDocumentation } from '../scripts/documentation-check.mjs'
-import { checkReviewLedger, verifyCandidate } from '../scripts/review-findings.mjs'
+import { checkCandidate, verifyCandidate } from '../scripts/review-findings.mjs'
 
 const entry = (name, blob = 'old', mode = '100644') => ({ path: Buffer.from(name), identity: `${mode} blob ${blob}` })
 
@@ -103,7 +103,7 @@ test('candidate verification selects documentation from the entire working tree 
 test('documentation check writes an explicitly scoped source proof without starting the full command', async t => {
   const root = await fixture(t)
   await writeFile(join(root, 'docs/guide.md'), '# Updated guide\n')
-  const result = await checkReviewLedger(root)
+  const result = await checkCandidate(root)
   const proof = JSON.parse(await readFile(result.proof, 'utf8'))
   assert.equal(proof.fingerprint, result.fingerprint)
   assert.deepEqual(proof.verification, { kind: 'documentation', files: ['docs/guide.md'], documents: 2 })
@@ -114,10 +114,10 @@ test('documentation whitespace checks include untracked additions without changi
   const index = () => execFileSync('git', ['write-tree'], { cwd: root, encoding: 'utf8' }).trim()
   const before = index()
   await writeFile(join(root, 'docs/new.md'), '# New page   \n')
-  await assert.rejects(() => checkReviewLedger(root), /trailing whitespace/)
+  await assert.rejects(() => checkCandidate(root), /trailing whitespace/)
   assert.equal(index(), before)
   await writeFile(join(root, 'docs/new.md'), '# New page\n')
-  const result = await checkReviewLedger(root)
+  const result = await checkCandidate(root)
   assert.equal(JSON.parse(await readFile(result.proof, 'utf8')).verification.kind, 'documentation')
   assert.equal(index(), before)
 })

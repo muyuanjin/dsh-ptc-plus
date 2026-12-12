@@ -1,27 +1,15 @@
 import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
-import { chmodSync, constants, existsSync, readdirSync } from 'node:fs'
-import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, unlink, writeFile } from 'node:fs/promises'
+import { chmodSync, existsSync, readdirSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { parseDocument } from 'yaml'
 import { npmCliCommand } from './npm-cli.mjs'
 import { documentationChanges, verifyDocumentation } from './documentation-check.mjs'
 
-const SCRIPT_DIRECTORY = path.dirname(fileURLToPath(import.meta.url))
-export const TEMPLATE_PATH = path.resolve(SCRIPT_DIRECTORY, '../.agents/templates/REVIEW_FINDINGS.md')
-export const ACTIVE_LEDGER = 'REVIEW_FINDINGS.md'
-export const REVIEW_PLAN_TEMPLATE_PATH = path.resolve(SCRIPT_DIRECTORY, '../.agents/templates/REVIEW_PLAN.json')
-export const ACTIVE_REVIEW_PLAN = 'REVIEW_PLAN.json'
 const VERIFICATION_PROOF = 'review-findings/verified-tree'
-const VERIFICATION_VERDICT = 'review-findings/verdict'
-const REVIEW_PLAN_STATE = 'review-findings/plan'
-const REVIEW_LANE_DIRECTORY = 'review-findings/lanes'
-const REVIEW_LANE_GENERATIONS = 'review-findings/lane-generations'
-const VERDICT_EVIDENCE_DIRECTORY = 'review-findings/evidence'
 const REVIEW_STATE_LOCK = 'review-findings/state.lock'
-const REVIEW_LOCK_HELD = Symbol('reviewLockHeld')
 const REVIEW_LOCK_RETRY_MS = 25
 const REVIEW_LOCK_TIMEOUT_MS = 30_000
 // Windows-hosted checkouts can still hold a just-written review-state directory
@@ -29,32 +17,6 @@ const REVIEW_LOCK_TIMEOUT_MS = 30_000
 // sharing violations (EBUSY, EMFILE, ENFILE, ENOTEMPTY, EPERM) instead of
 // failing a review command that already completed its state change.
 const REVIEW_REMOVAL_OPTIONS = Object.freeze({ recursive: true, force: true, maxRetries: 20, retryDelay: 50 })
-const STANDARD_REVIEW_OBLIGATIONS = new Set([
-  'intrinsic-handling',
-  'scope-and-declaration-ownership',
-  'callable-reconstruction',
-  'module-and-cross-entry-contracts',
-  'historical-semantics-and-recovery',
-])
-const PLAN_SCHEMA = 'dsh-review-plan/v1'
-const PLAN_STATE_SCHEMA = 'dsh-review-plan-state/v1'
-const LANE_VERDICT_SCHEMA = 'dsh-review-lane-verdict/v1'
-const VERDICT_SCHEMA = 'dsh-review-verdict/v2'
-const CLEAN_VERDICT_MARKER = 'VERDICT: NO FINDINGS'
-const PLAN_FIELDS = new Set(['schema', 'obligations', 'lanes'])
-const OBLIGATION_FIELDS = new Set(['id', 'description', 'disposition', 'reason'])
-const LANE_FIELDS = new Set([
-  'id', 'scope', 'paths', 'dependsOn', 'obligations', 'owners', 'consumers', 'counterexamples',
-])
-const PLAN_STATE_FIELDS = new Set(['schema', 'base', 'planHash', 'plan'])
-const LANE_VERDICT_FIELDS = new Set(['schema', 'status', 'lane', 'fingerprint', 'reviewedHead', 'base', 'evidence'])
-const VERDICT_FIELDS = new Set(['schema', 'status', 'head', 'fingerprint', 'base', 'planHash', 'lanes'])
-const AGGREGATE_LANE_FIELDS = new Set(['id', 'fingerprint', 'evidence'])
-const VERDICT_EVIDENCE_FIELDS = new Set(['name', 'sha256'])
-const TERMINAL_STATUSES = new Set(['resolved', 'invalid', 'accepted'])
-const FINDING_STATUSES = new Set(['unresolved', ...TERMINAL_STATUSES])
-const PLACEHOLDER_FIELDS = new Set(['owner', 'condition', 'impact', 'requiredOutcome'])
-
 function git(root, args, { allowFailure = false, env, replaceEnv = false, input } = {}) {
   const result = spawnSync('git', args, {
     cwd: root,
@@ -111,227 +73,6 @@ function gitPathKey(record) {
   return record.toString('base64')
 }
 
-function frontmatter(text, label) {
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)
-  if (match === null) throw new Error(`${label} must start with YAML frontmatter`)
-  const document = parseDocument(match[1], { uniqueKeys: true })
-  if (document.errors.length > 0) throw new Error(`${label} has invalid YAML: ${document.errors[0].message}`)
-  const value = document.toJS({ mapAsMap: false })
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`${label} frontmatter must be an object`)
-  }
-  return value
-}
-
-function sameKeys(value, expected) {
-  const actual = Object.keys(value).sort()
-  const wanted = [...expected].sort()
-  return actual.length === wanted.length && actual.every((key, index) => key === wanted[index])
-}
-
-function nonEmptyString(value) {
-  return typeof value === 'string' && value.trim().length > 0
-}
-
-function stableJson(value) {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`
-  if (value !== null && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`
-  }
-  return JSON.stringify(value)
-}
-
-function sha256(value) {
-  return createHash('sha256').update(value).digest('hex')
-}
-
-function reviewPlanHash(plan) {
-  return sha256(stableJson(plan))
-}
-
-function stringArray(value, label, { empty = false } = {}) {
-  if (!Array.isArray(value) || (!empty && value.length === 0)
-    || value.some(item => !nonEmptyString(item))) {
-    throw new Error(`${label} must be ${empty ? 'an' : 'a non-empty'} array of non-empty strings`)
-  }
-  if (new Set(value).size !== value.length) throw new Error(`${label} must not contain duplicates`)
-  return value
-}
-
-function reviewPath(value, label) {
-  if (value === '.') return value
-  if (value.includes('\\') || value.startsWith('/') || value.includes('\0')) {
-    throw new Error(`${label} must be a checkout-relative POSIX path or directory prefix`)
-  }
-  const normalized = path.posix.normalize(value)
-  if (normalized !== value || value.split('/').includes('..')) {
-    throw new Error(`${label} must be normalized and cannot escape the checkout`)
-  }
-  return value
-}
-
-function reviewLaneOrder(plan) {
-  const lanes = new Map(plan.lanes.map(lane => [lane.id, lane]))
-  const visiting = new Set(), visited = new Set(), order = []
-  const visit = (id) => {
-    if (visiting.has(id)) throw new Error(`review plan lane dependency cycle includes ${id}`)
-    if (visited.has(id)) return
-    visiting.add(id)
-    for (const dependency of lanes.get(id).dependsOn) visit(dependency)
-    visiting.delete(id)
-    visited.add(id)
-    order.push(id)
-  }
-  for (const lane of plan.lanes) visit(lane.id)
-  return order
-}
-
-export function parseReviewPlan(text, { template = false } = {}) {
-  let value
-  try {
-    value = JSON.parse(text)
-  } catch (error) {
-    throw new Error(`review plan has invalid JSON: ${error.message}`)
-  }
-  if (value === null || typeof value !== 'object' || Array.isArray(value)
-    || !sameKeys(value, PLAN_FIELDS) || value.schema !== PLAN_SCHEMA
-    || !Array.isArray(value.obligations) || value.obligations.length === 0
-    || !Array.isArray(value.lanes) || value.lanes.length === 0) {
-    throw new Error('review plan does not match the plan schema')
-  }
-  const obligations = new Map()
-  for (const [index, obligation] of value.obligations.entries()) {
-    const label = `review obligation at index ${index}`
-    if (obligation === null || typeof obligation !== 'object' || Array.isArray(obligation)
-      || !sameKeys(obligation, OBLIGATION_FIELDS)
-      || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(obligation.id)
-      || obligations.has(obligation.id) || !nonEmptyString(obligation.description)
-      || !['covered', 'excluded'].includes(obligation.disposition)) {
-      throw new Error(`${label} is invalid`)
-    }
-    if (obligation.disposition === 'covered' && obligation.reason !== null) {
-      throw new Error(`${label} must not give a reason when covered`)
-    }
-    if (obligation.disposition === 'excluded' && !nonEmptyString(obligation.reason)) {
-      throw new Error(`${label} requires a reason when excluded`)
-    }
-    obligations.set(obligation.id, obligation)
-  }
-  const missingStandardObligations = [...STANDARD_REVIEW_OBLIGATIONS].filter(id => !obligations.has(id))
-  if (missingStandardObligations.length > 0) {
-    throw new Error(`review plan omits standard obligation(s): ${missingStandardObligations.join(', ')}`)
-  }
-  const lanes = new Map()
-  for (const [index, lane] of value.lanes.entries()) {
-    const label = `review lane at index ${index}`
-    if (lane === null || typeof lane !== 'object' || Array.isArray(lane)
-      || !sameKeys(lane, LANE_FIELDS) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(lane.id)
-      || lanes.has(lane.id) || !nonEmptyString(lane.scope)) {
-      throw new Error(`${label} is invalid`)
-    }
-    stringArray(lane.paths, `${label} paths`).forEach((entry, pathIndex) => reviewPath(entry, `${label} path ${pathIndex}`))
-    stringArray(lane.dependsOn, `${label} dependsOn`, { empty: true })
-    stringArray(lane.obligations, `${label} obligations`)
-    stringArray(lane.owners, `${label} owners`)
-    stringArray(lane.consumers, `${label} consumers`)
-    stringArray(lane.counterexamples, `${label} counterexamples`)
-    if (!template && (lane.id === 'replace-me'
-      || [lane.scope, ...lane.owners, ...lane.consumers, ...lane.counterexamples]
-        .some(entry => entry.startsWith('Replace with')))) {
-      throw new Error(`${label} still contains template placeholders`)
-    }
-    lanes.set(lane.id, lane)
-  }
-  for (const lane of value.lanes) {
-    for (const dependency of lane.dependsOn) {
-      if (!lanes.has(dependency) || dependency === lane.id) {
-        throw new Error(`review lane ${lane.id} has invalid dependency ${dependency}`)
-      }
-    }
-    for (const obligationId of lane.obligations) {
-      const obligation = obligations.get(obligationId)
-      if (obligation === undefined) throw new Error(`review lane ${lane.id} names unknown obligation ${obligationId}`)
-      if (obligation.disposition !== 'covered') {
-        throw new Error(`review lane ${lane.id} names excluded obligation ${obligationId}`)
-      }
-    }
-  }
-  for (const obligation of value.obligations) {
-    const assigned = value.lanes.some(lane => lane.obligations.includes(obligation.id))
-    if (obligation.disposition === 'covered' && !assigned) {
-      throw new Error(`covered review obligation ${obligation.id} is not assigned to a lane`)
-    }
-    if (obligation.disposition === 'excluded' && assigned) {
-      throw new Error(`excluded review obligation ${obligation.id} is assigned to a lane`)
-    }
-  }
-  reviewLaneOrder(value)
-  return Object.freeze(value)
-}
-
-export function parseReviewLedger(text, templateText, { template = false } = {}) {
-  const shape = frontmatter(templateText, 'review findings template')
-  const value = template ? shape : frontmatter(text, ACTIVE_LEDGER)
-  const topLevelKeys = Object.keys(shape)
-  const findingKeys = Object.keys(shape.findings?.[0] ?? {})
-  if (!sameKeys(value, topLevelKeys) || value.schema !== shape.schema || !Array.isArray(value.findings)) {
-    throw new Error(`${template ? 'review findings template' : ACTIVE_LEDGER} does not match the template schema`)
-  }
-  if (!['open', 'resolved'].includes(value.ledgerStatus)) {
-    throw new Error('review findings ledgerStatus must be open or resolved')
-  }
-  if (value.findings.length === 0) throw new Error('review findings ledger must contain at least one finding')
-  const ids = new Set()
-  for (const [index, finding] of value.findings.entries()) {
-    const label = `review finding at index ${index}`
-    if (finding === null || typeof finding !== 'object' || Array.isArray(finding)
-      || !sameKeys(finding, findingKeys)) {
-      throw new Error(`${label} does not match the template schema`)
-    }
-    if (!nonEmptyString(finding.id) || ids.has(finding.id)) throw new Error(`${label} has an invalid or duplicate id`)
-    ids.add(finding.id)
-    if (!/^(?:P[0-3]|BLOCKER|HIGH|MEDIUM|LOW)$/.test(finding.severity)) {
-      throw new Error(`${label} has an invalid severity`)
-    }
-    if (!FINDING_STATUSES.has(finding.status)) throw new Error(`${label} has an invalid status`)
-    if (finding.status === 'accepted' && !nonEmptyString(finding.dispositionRef)) {
-      throw new Error(`${label} requires dispositionRef for status accepted`)
-    }
-    if (finding.status !== 'accepted' && finding.dispositionRef !== null
-      && finding.dispositionRef !== undefined) {
-      throw new Error(`${label} has dispositionRef for status ${finding.status}`)
-    }
-    for (const key of PLACEHOLDER_FIELDS) {
-      if (!nonEmptyString(finding[key])) throw new Error(`${label} is missing ${key}`)
-      if (!template && finding[key] === shape.findings[0][key]) {
-        throw new Error(`${label} still contains the template ${key}`)
-      }
-    }
-    if (finding.implementationPlan !== null && finding.implementationPlan !== undefined
-      && !nonEmptyString(finding.implementationPlan)) {
-      throw new Error(`${label} has invalid implementationPlan`)
-    }
-    if (finding.status === 'resolved' && !nonEmptyString(finding.implementationPlan)) {
-      throw new Error(`${label} requires implementationPlan for status resolved`)
-    }
-    if (TERMINAL_STATUSES.has(finding.status) && !nonEmptyString(finding.resolutionEvidence)) {
-      throw new Error(`${label} requires resolutionEvidence for status ${finding.status}`)
-    }
-    if (finding.status === 'unresolved' && finding.resolutionEvidence !== null
-      && finding.resolutionEvidence !== undefined && !nonEmptyString(finding.resolutionEvidence)) {
-      throw new Error(`${label} has invalid resolutionEvidence`)
-    }
-  }
-  const allTerminal = value.findings.every(finding => TERMINAL_STATUSES.has(finding.status))
-  if (value.ledgerStatus === 'resolved' && !allTerminal) {
-    throw new Error('resolved review ledger still contains unresolved findings')
-  }
-  if (value.ledgerStatus === 'open' && allTerminal) {
-    throw new Error('review ledger has no unresolved findings; set ledgerStatus to resolved')
-  }
-  return Object.freeze({ ...value, allTerminal })
-}
-
 async function exists(filename) {
   try {
     await stat(filename)
@@ -342,44 +83,8 @@ async function exists(filename) {
   }
 }
 
-async function ensureLocalExclude(root) {
-  const excludePath = git(root, ['rev-parse', '--git-path', 'info/exclude'])
-  const absolute = path.resolve(root, excludePath)
-  let text = ''
-  if (await exists(absolute)) text = await readFile(absolute, 'utf8')
-  const lines = new Set(text.split(/\r?\n/))
-  const missing = [ACTIVE_LEDGER, ACTIVE_REVIEW_PLAN].filter(name => !lines.has(`/${name}`))
-  if (missing.length === 0) return
-  const separator = text.length === 0 || text.endsWith('\n') ? '' : '\n'
-  await writeFile(absolute, `${text}${separator}${missing.map(name => `/${name}\n`).join('')}`)
-}
-
 function verificationProofPath(root) {
   return path.resolve(root, git(root, ['rev-parse', '--git-path', VERIFICATION_PROOF]))
-}
-
-function verificationVerdictPath(root) {
-  return path.resolve(root, git(root, ['rev-parse', '--git-path', VERIFICATION_VERDICT]))
-}
-
-function reviewPlanStatePath(root) {
-  return path.resolve(root, git(root, ['rev-parse', '--git-path', REVIEW_PLAN_STATE]))
-}
-
-function reviewLaneDirectory(root) {
-  return path.resolve(root, git(root, ['rev-parse', '--git-path', REVIEW_LANE_DIRECTORY]))
-}
-
-function reviewLanePath(root, lane) {
-  return path.join(reviewLaneDirectory(root), `${lane}.json`)
-}
-
-function reviewLaneGenerationsPath(root) {
-  return path.resolve(root, git(root, ['rev-parse', '--git-path', REVIEW_LANE_GENERATIONS]))
-}
-
-function verdictEvidenceDirectory(root) {
-  return path.resolve(root, git(root, ['rev-parse', '--git-path', VERDICT_EVIDENCE_DIRECTORY]))
 }
 
 function reviewStateLockPath(root) {
@@ -428,210 +133,6 @@ async function withReviewStateLock(root, operation, options = {}) {
     return await operation()
   } finally {
     await release()
-  }
-}
-
-async function fileSha256(filename) {
-  return createHash('sha256').update(await readFile(filename)).digest('hex')
-}
-
-async function readReviewLaneGenerations(root, { allowMissing = false } = {}) {
-  const filename = reviewLaneGenerationsPath(root)
-  if (!await exists(filename)) {
-    if (allowMissing) return new Map()
-    throw new Error('review lane generations are missing; clear and record the review plan again')
-  }
-  let value
-  try {
-    value = JSON.parse(await readFile(filename, 'utf8'))
-  } catch {
-    throw new Error('review lane generations are malformed; clear and record the review plan again')
-  }
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('review lane generations are malformed; clear and record the review plan again')
-  }
-  const generations = new Map()
-  for (const [lane, generation] of Object.entries(value)) {
-    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(lane)
-      || generation === null || typeof generation !== 'object' || Array.isArray(generation)
-      || !sameKeys(generation, new Set(['epoch', 'revision']))
-      || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(generation.epoch)
-      || !Number.isSafeInteger(generation.revision) || generation.revision < 0) {
-      throw new Error('review lane generations are malformed; clear and record the review plan again')
-    }
-    generations.set(lane, Object.freeze({ epoch: generation.epoch, revision: generation.revision }))
-  }
-  return generations
-}
-
-async function writeReviewLaneGenerations(root, generations) {
-  const filename = reviewLaneGenerationsPath(root)
-  const temporary = `${filename}.tmp-${randomUUID()}`
-  await mkdir(path.dirname(filename), { recursive: true })
-  const value = Object.fromEntries([...generations].sort(([left], [right]) => left.localeCompare(right)))
-  try {
-    await writeFile(temporary, `${JSON.stringify(value)}\n`, { flag: 'wx' })
-    await rename(temporary, filename)
-  } finally {
-    await removeIfPresent(temporary)
-  }
-}
-
-function objectId(value, label) {
-  if (typeof value !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)) {
-    throw new Error(`invalid review verdict ${label}`)
-  }
-  return value
-}
-
-function normalizeEvidence(evidence, label = 'review verdict') {
-  if (evidence === null || typeof evidence !== 'object' || Array.isArray(evidence)
-    || !sameKeys(evidence, VERDICT_EVIDENCE_FIELDS)
-    || !/^[a-z0-9][a-z0-9-]*-[0-9a-f]{64}\.txt$/i.test(evidence.name)
-    || !/^[0-9a-f]{64}$/.test(evidence.sha256)) {
-    throw new Error(`${label} is malformed`)
-  }
-  return evidence
-}
-
-function normalizeVerdict(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value) || !sameKeys(value, VERDICT_FIELDS)
-    || value.schema !== VERDICT_SCHEMA || value.status !== 'clean' || !/^[0-9a-f]{64}$/.test(value.planHash)
-    || !Array.isArray(value.lanes) || value.lanes.length === 0) {
-    throw new Error('review verdict is malformed')
-  }
-  objectId(value.head, 'head')
-  objectId(value.fingerprint, 'fingerprint')
-  objectId(value.base, 'scope base')
-  const ids = new Set()
-  for (const lane of value.lanes) {
-    if (lane === null || typeof lane !== 'object' || Array.isArray(lane)
-      || !sameKeys(lane, AGGREGATE_LANE_FIELDS) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(lane.id)
-      || ids.has(lane.id) || !/^[0-9a-f]{64}$/.test(lane.fingerprint)) {
-      throw new Error('review verdict is malformed')
-    }
-    ids.add(lane.id)
-    normalizeEvidence(lane.evidence)
-  }
-  return value
-}
-
-function normalizeLaneVerdict(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)
-    || !sameKeys(value, LANE_VERDICT_FIELDS) || value.schema !== LANE_VERDICT_SCHEMA
-    || value.status !== 'clean' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value.lane)
-    || !/^[0-9a-f]{64}$/.test(value.fingerprint)) {
-    throw new Error('review lane verdict is malformed')
-  }
-  objectId(value.reviewedHead, 'reviewed head')
-  objectId(value.base, 'scope base')
-  normalizeEvidence(value.evidence, 'review lane verdict')
-  return value
-}
-
-async function readReviewEvidence(filename) {
-  let text
-  try {
-    text = await readFile(filename, 'utf8')
-  } catch (error) {
-    throw new Error(`independent review evidence cannot be read: ${error.message}`)
-  }
-  return text
-}
-
-function requireCleanEvidence(text) {
-  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(line => line.length > 0)
-  const last = lines.at(-1)
-  if (last !== CLEAN_VERDICT_MARKER) {
-    if (last === 'VERDICT: INCOMPLETE') {
-      throw new Error('the independent review reported an incomplete verdict; the delivery gate stays closed')
-    }
-    if (lines.every(line => !/^VERDICT:/.test(line))) {
-      throw new Error(`independent review evidence must end with "${CLEAN_VERDICT_MARKER}"`)
-    }
-    throw new Error(`the independent review did not end with "${CLEAN_VERDICT_MARKER}"`)
-  }
-  return text
-}
-
-async function readVerdict(root) {
-  const filename = verificationVerdictPath(root)
-  if (!await exists(filename)) return undefined
-  let value
-  try {
-    value = JSON.parse(await readFile(filename, 'utf8'))
-  } catch {
-    throw new Error('review verdict is malformed; record it again')
-  }
-  return normalizeVerdict(value)
-}
-
-function normalizePlanState(value) {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)
-    || !sameKeys(value, PLAN_STATE_FIELDS) || value.schema !== PLAN_STATE_SCHEMA
-    || !/^[0-9a-f]{64}$/.test(value.planHash)) {
-    throw new Error('review plan state is malformed; record the plan again')
-  }
-  objectId(value.base, 'scope base')
-  const plan = parseReviewPlan(JSON.stringify(value.plan))
-  if (reviewPlanHash(plan) !== value.planHash) {
-    throw new Error('review plan state is malformed; record the plan again')
-  }
-  return Object.freeze({ ...value, plan })
-}
-
-async function readPlanState(root) {
-  const filename = reviewPlanStatePath(root)
-  if (!await exists(filename)) return undefined
-  try {
-    return normalizePlanState(JSON.parse(await readFile(filename, 'utf8')))
-  } catch (error) {
-    if (error.message.startsWith('review plan state')) throw error
-    throw new Error('review plan state is malformed; record the plan again')
-  }
-}
-
-async function readActiveReviewPlan(root) {
-  const filename = path.join(root, ACTIVE_REVIEW_PLAN)
-  let text
-  try {
-    text = await readFile(filename, 'utf8')
-  } catch (error) {
-    if (error?.code === 'ENOENT') {
-      throw new Error(`${ACTIVE_REVIEW_PLAN} is missing; run npm run review:plan:new and record it`)
-    }
-    throw error
-  }
-  try {
-    return parseReviewPlan(text)
-  } catch (error) {
-    throw new Error(`${ACTIVE_REVIEW_PLAN} is invalid: ${error.message}`)
-  }
-}
-
-async function assertActiveReviewPlanMatches(root, state) {
-  const active = await readActiveReviewPlan(root)
-  if (reviewPlanHash(active) !== state.planHash) {
-    throw new Error(`${ACTIVE_REVIEW_PLAN} changed after it was recorded; run npm run review:plan again`)
-  }
-}
-
-async function readLaneVerdict(root, lane) {
-  const filename = reviewLanePath(root, lane)
-  if (!await exists(filename)) return undefined
-  try {
-    return normalizeLaneVerdict(JSON.parse(await readFile(filename, 'utf8')))
-  } catch (error) {
-    if (error.message === 'review lane verdict is malformed') throw error
-    throw new Error('review lane verdict is malformed')
-  }
-}
-
-async function removeIfPresent(filename) {
-  try {
-    await unlink(filename)
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error
   }
 }
 
@@ -742,10 +243,7 @@ export async function sourceTreeSnapshot(root, { base, checkWhitespace = false }
         path: record.subarray(separator + 1),
       })
     })
-    const changedPaths = base === undefined ? [] : splitGitRecords(scratchBytes([
-      'diff-tree', '--no-commit-id', '--name-only', '-r', '-z', base, fingerprint,
-    ]))
-    return Object.freeze({ fingerprint, entries: Object.freeze(entries), changedPaths: Object.freeze(changedPaths) })
+    return { fingerprint, entries }
   } finally {
     await rm(directory, REVIEW_REMOVAL_OPTIONS)
   }
@@ -759,602 +257,127 @@ export function indexTreeFingerprint(root) {
   return git(root, ['write-tree'])
 }
 
-function assertNotTracked(root) {
-  for (const name of [ACTIVE_LEDGER, ACTIVE_REVIEW_PLAN]) {
-    const tracked = git(root, ['ls-files', '--error-unmatch', '--', name], { allowFailure: true })
-    if (tracked !== undefined) throw new Error(`${name} must never be tracked or staged`)
-  }
-}
 
-function resolveCommit(root, value, label) {
-  if (!nonEmptyString(value)) throw new Error(`${label} is required`)
-  try {
-    return git(root, ['rev-parse', '--verify', `${value}^{commit}`])
-  } catch {
-    throw new Error(`${label} is not a commit in this repository`)
-  }
-}
-
-function assertPlanBaseCoversHead(root, base, head = sourceHead(root)) {
-  if (head === 'unborn') throw new Error('a review plan requires a commit at HEAD')
-  if (git(root, ['merge-base', '--is-ancestor', base, head], { allowFailure: true }) === undefined) {
-    throw new Error('the review plan base is not an ancestor of HEAD')
-  }
-}
-
-function reviewPathMatches(rule, filename) {
-  if (rule === '.') return true
-  const prefix = Buffer.from(rule, 'utf8')
-  return rule.endsWith('/')
-    ? filename.subarray(0, prefix.length).equals(prefix)
-    : filename.equals(prefix)
-}
-
-function displayGitPath(filename) {
-  const decoded = filename.toString('utf8')
-  return Buffer.from(decoded, 'utf8').equals(filename) ? decoded : `raw Git path 0x${filename.toString('hex')}`
-}
-
-function assertReviewCoverage(plan, changedPaths) {
-  const uncovered = changedPaths.filter(filename => !plan.lanes.some(lane => lane.paths.some(rule => reviewPathMatches(rule, filename))))
-  if (uncovered.length > 0) {
-    throw new Error(`review plan does not cover changed path(s): ${uncovered.map(displayGitPath).join(', ')}`)
-  }
-}
-
-function laneFingerprints(plan, snapshot, generations = new Map()) {
-  const lanes = new Map(plan.lanes.map(lane => [lane.id, lane]))
-  const obligations = new Map(plan.obligations.map(obligation => [obligation.id, obligation]))
-  const fingerprints = new Map()
-  for (const id of reviewLaneOrder(plan)) {
-    const lane = lanes.get(id)
-    const inputs = snapshot.entries.filter(entry => lane.paths.some(rule => reviewPathMatches(rule, entry.path)))
-      .map(entry => [entry.identity, entry.path.toString('hex')])
-    const dependencies = lane.dependsOn.map(dependency => [dependency, fingerprints.get(dependency)])
-    const assignedObligations = lane.obligations.map(obligation => obligations.get(obligation))
-    const generation = generations.get(id)
-    if (generation === undefined) {
-      throw new Error(`review lane generations are missing lane ${id}; clear and record the review plan again`)
-    }
-    fingerprints.set(id, sha256(stableJson({ lane, assignedObligations, inputs, dependencies, generation })))
-  }
-  return fingerprints
-}
-
-async function reviewState(root, options = {}) {
-  const state = await readPlanState(root)
-  if (state === undefined) throw new Error('no review plan exists; create and record one before independent review')
-  await assertActiveReviewPlanMatches(root, state)
-  assertPlanBaseCoversHead(root, state.base, (options.head ?? sourceHead)(root))
-  const snapshot = options.snapshot ?? await sourceTreeSnapshot(root, { base: state.base })
-  assertReviewCoverage(state.plan, snapshot.changedPaths)
-  const generations = await readReviewLaneGenerations(root)
-  return Object.freeze({ state, snapshot, fingerprints: laneFingerprints(state.plan, snapshot, generations) })
-}
-
-export async function createReviewPlan(root, templatePath = REVIEW_PLAN_TEMPLATE_PATH) {
-  const activePath = path.join(root, ACTIVE_REVIEW_PLAN)
-  if (await exists(activePath)) throw new Error(`${ACTIVE_REVIEW_PLAN} already exists`)
-  assertNotTracked(root)
-  await ensureLocalExclude(root)
-  const templateText = await readFile(templatePath, 'utf8')
-  parseReviewPlan(templateText, { template: true })
-  await writeFile(activePath, templateText, { flag: 'wx' })
-  return activePath
-}
-
-export async function recordReviewPlan(root, options = {}) {
-  if (options[REVIEW_LOCK_HELD] !== true) {
-    return withReviewStateLock(root, () => recordReviewPlan(root, { ...options, [REVIEW_LOCK_HELD]: true }), options)
-  }
-  assertNotTracked(root)
-  await ensureLocalExclude(root)
-  const plan = await readActiveReviewPlan(root)
-  const previous = options.base === undefined ? await readPlanState(root) : undefined
-  const base = resolveCommit(root, options.base ?? previous?.base, 'the review plan base')
-  assertPlanBaseCoversHead(root, base)
-  const snapshot = options.snapshot ?? await sourceTreeSnapshot(root, { base })
-  assertReviewCoverage(plan, snapshot.changedPaths)
-  const generations = await readReviewLaneGenerations(root, {
-    allowMissing: !await exists(reviewPlanStatePath(root)),
-  })
-  for (const lane of plan.lanes) {
-    if (!generations.has(lane.id)) {
-      generations.set(lane.id, Object.freeze({ epoch: randomUUID(), revision: 0 }))
-    }
-  }
-  const state = Object.freeze({ schema: PLAN_STATE_SCHEMA, base, planHash: reviewPlanHash(plan), plan })
-  const statePath = reviewPlanStatePath(root)
-  await mkdir(path.dirname(statePath), { recursive: true })
-  await writeFile(statePath, `${JSON.stringify(state)}\n`)
-  await writeReviewLaneGenerations(root, generations)
-  await removeIfPresent(verificationVerdictPath(root))
-  await assertActiveReviewPlanMatches(root, state)
-
-  const fingerprints = laneFingerprints(plan, snapshot, generations)
-  const directory = reviewLaneDirectory(root)
-  if (await exists(directory)) {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.json')) continue
-      const lane = entry.name.slice(0, -5)
-      let verdict
-      try {
-        verdict = await readLaneVerdict(root, lane)
-      } catch {
-        verdict = undefined
-      }
-      if (verdict === undefined || verdict.lane !== lane || verdict.base !== base
-        || verdict.fingerprint !== fingerprints.get(lane)
-        || verdict.evidence.name !== `${lane}-${verdict.fingerprint}.txt`) {
-        await removeIfPresent(path.join(directory, entry.name))
-      }
-    }
-  }
-  return Object.freeze({ state: 'recorded', plan: state, snapshot, fingerprints })
-}
-
-async function effectiveLaneVerdicts(root, review) {
-  const lanes = []
-  for (const lane of review.state.plan.lanes) {
-    let verdict
-    try {
-      verdict = await readLaneVerdict(root, lane.id)
-    } catch {
-      verdict = undefined
-    }
-    const fingerprint = review.fingerprints.get(lane.id)
-    const identityValid = verdict !== undefined && verdict.lane === lane.id
-      && verdict.base === review.state.base && verdict.fingerprint === fingerprint
-      && verdict.evidence.name === `${lane.id}-${fingerprint}.txt`
-    let evidenceValid = false
-    if (identityValid) {
-      const evidencePath = path.join(verdictEvidenceDirectory(root), verdict.evidence.name)
-      try {
-        evidenceValid = await exists(evidencePath) && await fileSha256(evidencePath) === verdict.evidence.sha256
-      } catch {
-        evidenceValid = false
-      }
-    }
-    lanes.push(Object.freeze({
-      id: lane.id,
-      fingerprint,
-      clean: identityValid && evidenceValid,
-      verdict,
-    }))
-  }
-  return Object.freeze(lanes)
-}
-
-export async function reviewStatus(root, options = {}) {
-  const review = await reviewState(root, options)
-  const lanes = await effectiveLaneVerdicts(root, review)
-  return Object.freeze({
-    state: lanes.every(lane => lane.clean) ? 'clean' : 'incomplete',
-    head: (options.head ?? sourceHead)(root),
-    fingerprint: review.snapshot.fingerprint,
-    base: review.state.base,
-    planHash: review.state.planHash,
-    lanes,
+function headEntries(root, head) {
+  return splitGitRecords(gitBytes(root, ['ls-tree', '-r', '-z', '--full-tree', head])).map(record => {
+    const separator = record.indexOf(0x09)
+    return { identity: record.subarray(0, separator).toString('ascii'), path: record.subarray(separator + 1) }
   })
 }
 
-function archiveName(now) {
-  return `${now.toISOString().replace(/[-:.]/g, '')}-REVIEW_FINDINGS.md`
+export function reviewRequired(previous, current) {
+  const before = new Map(previous.map(entry => [entry.path.toString('hex'), entry]))
+  for (const entry of current) {
+    const key = entry.path.toString('hex')
+    const old = before.get(key)
+    before.delete(key)
+    if (old?.identity === entry.identity) continue
+    const name = entry.path.toString()
+    if (!Buffer.from(name).equals(entry.path) || !entry.identity.startsWith('100644 blob ')
+      || (old && !old.identity.startsWith('100644 blob '))) return true
+    if (/^(?:README(?:\.en)?\.md|docs\/(?:README|installation|user-bindings(?:\.en)?)\.md|docs\/releases\/v[\d.]+\.md)$/.test(name)) continue
+    if (!old && /^test\/[\w.-]+\.test\.js$/.test(name)) continue
+    return true
+  }
+  return before.size > 0
 }
 
-async function loadActiveLedger(root, templatePath) {
-  const activePath = path.join(root, ACTIVE_LEDGER)
-  if (!await exists(activePath)) return undefined
-  const [text, templateText] = await Promise.all([
-    readFile(activePath, 'utf8'),
-    readFile(templatePath, 'utf8'),
-  ])
-  return Object.freeze({ activePath, ledger: parseReviewLedger(text, templateText) })
-}
-
-async function archiveResolvedLedger({ root, templatePath = TEMPLATE_PATH, archiveDirectory, now = new Date() }) {
-  const active = await loadActiveLedger(root, templatePath)
-  if (active === undefined) return Object.freeze({ state: 'absent' })
-  const { activePath, ledger } = active
-  if (ledger.ledgerStatus !== 'resolved') return Object.freeze({ state: 'blocked', ledger })
-  const directory = archiveDirectory ?? path.resolve(
-    root,
-    git(root, ['rev-parse', '--git-path', 'review-findings/archive']),
-  )
-  await mkdir(directory, { recursive: true })
-  const base = archiveName(now)
-  let destination = path.join(directory, base)
-  let suffix = 1
-  while (await exists(destination)) {
-    destination = path.join(directory, base.replace(/\.md$/, `-${suffix++}.md`))
-  }
-  // A worktree and its Git metadata may live on different filesystems.
-  // Retain the active ledger until an exclusive archive copy succeeds.
-  await copyFile(activePath, destination, constants.COPYFILE_EXCL)
-  await unlink(activePath)
-  return Object.freeze({ state: 'archived', destination, ledger })
-}
-
-export async function createReviewLedger(root, templatePath = TEMPLATE_PATH) {
-  const activePath = path.join(root, ACTIVE_LEDGER)
-  if (await exists(activePath)) throw new Error(`${ACTIVE_LEDGER} already exists`)
-  assertNotTracked(root)
-  await ensureLocalExclude(root)
-  const templateText = await readFile(templatePath, 'utf8')
-  parseReviewLedger(templateText, templateText, { template: true })
-  await writeFile(activePath, templateText, { flag: 'wx' })
-  return activePath
-}
-
-export async function validateReviewLedger(root, options = {}) {
-  assertNotTracked(root)
-  const active = await loadActiveLedger(root, options.templatePath ?? TEMPLATE_PATH)
-  if (active === undefined) return Object.freeze({ state: 'absent' })
-  return Object.freeze({
-    state: active.ledger.ledgerStatus === 'resolved' ? 'ready' : 'open',
-    ledger: active.ledger,
-  })
-}
-
-function localDispositionPath(reference) {
-  if (/^https:\/\/[^\s]+$/.test(reference)) return undefined
-  const filename = reference.split('#', 1)[0]
-  if (filename.length === 0 || path.isAbsolute(filename)
-    || filename.split(/[\\/]/).includes('..')) {
-    throw new Error(`accepted review finding has invalid dispositionRef ${JSON.stringify(reference)}`)
-  }
-  return filename
-}
-
-async function validateDispositionReferences(root, ledger) {
-  let sourcePaths
-  for (const finding of ledger.findings) {
-    if (finding.status !== 'accepted') continue
-    const filename = localDispositionPath(finding.dispositionRef)
-    if (filename === undefined) continue
-    const tracked = splitGitRecords(gitBytes(root, ['ls-files', '-z', '--', filename]))
-      .some(entry => entry.equals(Buffer.from(filename, 'utf8')))
-    if (sourcePaths === undefined) {
-      sourcePaths = new Set((await sourceTreeSnapshot(root)).entries.map(entry => gitPathKey(entry.path)))
-    }
-    const present = sourcePaths.has(gitPathKey(Buffer.from(filename, 'utf8')))
-    if (!tracked || !present) {
-      throw new Error(`accepted review finding ${finding.id} dispositionRef must name a tracked file or HTTPS issue`)
-    }
-  }
-}
-
-export async function gateReviewLedger(root, options = {}) {
-  assertNotTracked(root)
-  const active = await loadActiveLedger(root, options.templatePath ?? TEMPLATE_PATH)
-  if (active === undefined) return Object.freeze({ state: 'absent' })
-  const { ledger } = active
-  if (ledger.ledgerStatus !== 'resolved') {
-    const unresolved = ledger.findings.filter(finding => finding.status === 'unresolved')
-    throw new Error(`${ACTIVE_LEDGER} contains ${unresolved.length} unresolved finding(s); commits are blocked`)
-  }
-  await validateDispositionReferences(root, ledger)
-  return Object.freeze({ state: 'ready', ledger })
-}
-
-async function writeVerificationProof(root, proofValue) {
-  const proof = verificationProofPath(root)
-  await mkdir(path.dirname(proof), { recursive: true })
-  await writeFile(proof, `${JSON.stringify(proofValue)}\n`)
-  return proof
-}
-
-async function activeLedgerFingerprint(root) {
-  try {
-    return createHash('sha256').update(await readFile(path.join(root, ACTIVE_LEDGER))).digest('hex')
-  } catch (error) {
-    if (error?.code === 'ENOENT') return 'absent'
-    throw error
-  }
-}
-
-export async function checkReviewLedger(root, options = {}) {
-  const ready = await gateReviewLedger(root, options)
-  const fingerprint = options.fingerprint ?? sourceTreeFingerprint
-  const head = (options.head ?? sourceHead)(root)
-  const before = await fingerprint(root)
-  const ledgerBefore = await activeLedgerFingerprint(root)
-  const verification = await (options.verify ?? (() => verifyCandidate(root, { forceFull: options.forceFull })))()
-  const after = await fingerprint(root)
-  if (after !== before) throw new Error('source tree changed during deterministic verification')
-  if (await activeLedgerFingerprint(root) !== ledgerBefore) {
-    throw new Error('review findings ledger changed during deterministic verification')
-  }
-  if ((options.head ?? sourceHead)(root) !== head) throw new Error('HEAD changed during deterministic verification')
-  const archived = ready.state === 'absent' ? ready : await archiveResolvedLedger({ root, ...options })
-  const proof = await writeVerificationProof(root, { head, fingerprint: after, ...(verification && { verification }) })
-  return Object.freeze({ ...archived, head, fingerprint: after, proof })
-}
-
-function affectedLaneIds(plan, laneId) {
-  const affected = new Set([laneId])
-  let changed = true
-  while (changed) {
-    changed = false
-    for (const lane of plan.lanes) {
-      if (!affected.has(lane.id) && lane.dependsOn.some(dependency => affected.has(dependency))) {
-        affected.add(lane.id)
-        changed = true
-      }
-    }
-  }
-  return affected
-}
-
-async function retireLaneClosure(root, plan, laneId) {
-  const generations = await readReviewLaneGenerations(root)
-  const generation = generations.get(laneId)
-  if (generation === undefined) {
-    throw new Error(`review lane ${laneId} has no recorded invalidation generation`)
-  }
-  let nextGeneration
-  if (generation.revision === Number.MAX_SAFE_INTEGER) {
-    let epoch
-    do epoch = randomUUID()
-    while (epoch === generation.epoch)
-    nextGeneration = Object.freeze({ epoch, revision: 0 })
-  } else {
-    nextGeneration = Object.freeze({ epoch: generation.epoch, revision: generation.revision + 1 })
-  }
-  generations.set(laneId, nextGeneration)
-  await writeReviewLaneGenerations(root, generations)
-  const affected = affectedLaneIds(plan, laneId)
-  await Promise.all([...affected].map(id => removeIfPresent(reviewLanePath(root, id))))
-  await removeIfPresent(verificationVerdictPath(root))
-  return affected
-}
-
-export async function recordReviewLaneVerdict(root, options = {}) {
-  if (options[REVIEW_LOCK_HELD] !== true) {
-    return withReviewStateLock(root, () => recordReviewLaneVerdict(root, { ...options, [REVIEW_LOCK_HELD]: true }), options)
-  }
-  assertNotTracked(root)
-  if (!nonEmptyString(options.lane) || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(options.lane)) {
-    throw new Error('a review lane verdict requires a valid lane id')
-  }
-  if (!nonEmptyString(options.evidence)) throw new Error('a review lane verdict requires the independent review report')
-  if (!nonEmptyString(options.expectFingerprint)) {
-    throw new Error('a review lane verdict requires the lane fingerprint captured before the review')
-  }
-  if (typeof options.expectHead !== 'string' || !/^[0-9a-f]{7,64}$/i.test(options.expectHead)) {
-    throw new Error('a review lane verdict requires the full or abbreviated HEAD commit id captured before the review')
-  }
+async function candidate(root) {
   const head = sourceHead(root)
-  if (head === 'unborn') throw new Error('a review lane verdict requires a commit at HEAD')
-  const expectedHead = resolveCommit(root, options.expectHead, 'the review HEAD')
-  const evidenceText = await readReviewEvidence(options.evidence)
-  try {
-    requireCleanEvidence(evidenceText)
-  } catch (error) {
-    const state = await readPlanState(root)
-    if (state === undefined) throw new Error('no review plan exists; create and record one before independent review')
-    const affected = await retireLaneClosure(root, state.plan, options.lane)
-    throw new Error(`${error.message}; retired review lane(s): ${[...affected].join(', ')}`)
-  }
-  const review = await reviewState(root, options)
-  const lane = review.state.plan.lanes.find(candidate => candidate.id === options.lane)
-  if (lane === undefined) throw new Error(`review plan has no lane ${JSON.stringify(options.lane)}`)
-  const fingerprint = review.fingerprints.get(lane.id)
-  if (fingerprint !== options.expectFingerprint) {
-    throw new Error(`review lane ${lane.id} changed while its independent review ran; review only that lane and its dependents again`)
-  }
-  await options.beforeLaneVerdictWrite?.()
-  const digest = sha256(evidenceText)
-  const directory = verdictEvidenceDirectory(root)
-  await mkdir(directory, { recursive: true })
-  const name = `${lane.id}-${fingerprint}.txt`
-  const evidencePath = path.join(directory, name)
-  await writeFile(evidencePath, evidenceText)
-  if (await fileSha256(evidencePath) !== digest) {
-    throw new Error('the retained review evidence changed while it was recorded; record the verdict again')
-  }
-  const verdict = Object.freeze({
-    schema: LANE_VERDICT_SCHEMA,
-    status: 'clean',
-    lane: lane.id,
-    fingerprint,
-    reviewedHead: expectedHead,
-    base: review.state.base,
-    evidence: Object.freeze({ name, sha256: digest }),
-  })
-  const filename = reviewLanePath(root, lane.id)
-  await mkdir(path.dirname(filename), { recursive: true })
-  await writeFile(filename, `${JSON.stringify(verdict)}\n`)
-  await removeIfPresent(verificationVerdictPath(root))
-  return Object.freeze({ state: 'recorded', verdict, path: filename, evidencePath })
-}
-
-export async function finalizeReviewVerdict(root, options = {}) {
-  if (options[REVIEW_LOCK_HELD] !== true) {
-    return withReviewStateLock(root, () => finalizeReviewVerdict(root, { ...options, [REVIEW_LOCK_HELD]: true }), options)
-  }
-  assertNotTracked(root)
-  const proofPath = verificationProofPath(root)
-  if (!await exists(proofPath)) throw new Error('no review verification proof exists; run npm run check before finalizing review')
-  let proof
-  try {
-    proof = JSON.parse(await readFile(proofPath, 'utf8'))
-  } catch {
-    throw new Error('review verification proof is malformed; run npm run check again')
-  }
-  const head = (options.head ?? sourceHead)(root)
-  if (proof?.head !== head || !nonEmptyString(proof.fingerprint)) {
-    throw new Error('review verification proof does not belong to the current HEAD; run npm run check again')
-  }
-  const fingerprint = await (options.fingerprint ?? sourceTreeFingerprint)(root)
-  if (proof.fingerprint !== fingerprint) {
-    throw new Error('source tree changed after npm run check; run it again before finalizing review')
-  }
-  const status = await reviewStatus(root, options)
-  const incomplete = status.lanes.filter(lane => !lane.clean).map(lane => lane.id)
-  if (incomplete.length > 0) throw new Error(`review lanes are incomplete: ${incomplete.join(', ')}`)
-  const lanes = status.lanes.map(lane => Object.freeze({
-    id: lane.id,
-    fingerprint: lane.fingerprint,
-    evidence: lane.verdict.evidence,
-  }))
-  const after = await (options.fingerprint ?? sourceTreeFingerprint)(root)
-  if (after !== fingerprint || (options.head ?? sourceHead)(root) !== head) {
-    throw new Error('the candidate changed while the composite review verdict was finalized')
-  }
-  await options.beforeFinalizationRevalidation?.()
-  const finalStatus = await reviewStatus(root, options)
-  const statusIdentity = status.lanes.map(lane => ({
-    id: lane.id, fingerprint: lane.fingerprint, clean: lane.clean, evidence: lane.verdict?.evidence,
-  }))
-  const finalStatusIdentity = finalStatus.lanes.map(lane => ({
-    id: lane.id, fingerprint: lane.fingerprint, clean: lane.clean, evidence: lane.verdict?.evidence,
-  }))
-  if (status.base !== finalStatus.base || status.planHash !== finalStatus.planHash
-    || stableJson(statusIdentity) !== stableJson(finalStatusIdentity)) {
-    throw new Error('review state changed while the composite review verdict was finalized')
-  }
-  let finalProof
-  try {
-    finalProof = JSON.parse(await readFile(proofPath, 'utf8'))
-  } catch {
-    throw new Error('review verification proof changed while the composite review verdict was finalized')
-  }
-  if (stableJson(finalProof) !== stableJson(proof)) {
-    throw new Error('review verification proof changed while the composite review verdict was finalized')
-  }
-  const finalFingerprint = await (options.fingerprint ?? sourceTreeFingerprint)(root)
-  if ((options.head ?? sourceHead)(root) !== head || finalFingerprint !== fingerprint
-    || finalStatus.head !== head) {
-    throw new Error('the candidate changed while the composite review verdict was finalized')
-  }
-  const verdict = Object.freeze({
-    schema: VERDICT_SCHEMA,
-    status: 'clean',
-    head,
-    fingerprint,
-    base: status.base,
-    planHash: status.planHash,
-    lanes: Object.freeze(lanes),
-  })
-  const filename = verificationVerdictPath(root)
-  await mkdir(path.dirname(filename), { recursive: true })
-  await writeFile(filename, `${JSON.stringify(verdict)}\n`)
-  return Object.freeze({ state: 'recorded', verdict, path: filename })
-}
-
-export async function readReviewVerdict(root) {
-  assertNotTracked(root)
-  return readVerdict(root)
-}
-
-export async function clearReviewVerdict(root, options = {}) {
-  if (options[REVIEW_LOCK_HELD] !== true) {
-    return withReviewStateLock(root, () => clearReviewVerdict(root, { ...options, [REVIEW_LOCK_HELD]: true }), options)
-  }
-  assertNotTracked(root)
-  try {
-    await readReviewLaneGenerations(root)
-  } catch {
-    await removeIfPresent(reviewLaneGenerationsPath(root))
-  }
-  await removeIfPresent(verificationVerdictPath(root))
-  await removeIfPresent(verificationProofPath(root))
-  await removeIfPresent(reviewPlanStatePath(root))
-  await rm(reviewLaneDirectory(root), REVIEW_REMOVAL_OPTIONS)
-  return Object.freeze({ state: 'cleared' })
-}
-
-export async function preCommitReviewLedger(root, options = {}) {
-  if (options[REVIEW_LOCK_HELD] !== true) {
-    return withReviewStateLock(root, () => preCommitReviewLedger(root, { ...options, [REVIEW_LOCK_HELD]: true }), options)
-  }
-  const active = await validateReviewLedger(root, options)
-  const ledgerIdentity = stableJson(active)
-  if (active.state === 'open') {
-    const unresolved = active.ledger.findings.filter(finding => finding.status === 'unresolved')
-    throw new Error(`${ACTIVE_LEDGER} contains ${unresolved.length} unresolved finding(s); commits are blocked`)
-  }
-  if (active.state === 'ready') {
-    throw new Error(`${ACTIVE_LEDGER} is resolved but unverified; run npm run check before committing`)
-  }
-  const head = (options.head ?? sourceHead)(root)
   if (head === 'unborn') throw new Error('the review gate requires a commit at HEAD')
+  const snapshot = await sourceTreeSnapshot(root)
+  if (sourceHead(root) !== head) throw new Error('HEAD changed during snapshot')
+  return { head, fingerprint: snapshot.fingerprint, required: reviewRequired(headEntries(root, head), snapshot.entries) }
+}
+
+function reviewFile(root) {
+  return path.join(path.dirname(verificationProofPath(root)), 'independent-review.json')
+}
+
+async function save(file, value) {
+  const temporary = file + '.' + randomUUID()
+  await writeFile(temporary, JSON.stringify(value) + '\n')
+  await rename(temporary, file)
+}
+
+export function beginReview(root) {
+  return withReviewStateLock(root, async () => {
+    const current = await candidate(root)
+    const review = { ...current, id: randomUUID() }
+    await save(reviewFile(root), review)
+    return review
+  })
+}
+
+function matches(record, current) {
+  return record?.head === current.head && record.fingerprint === current.fingerprint
+}
+
+function cleanReport(report, id) {
+  if (typeof report !== 'string' || !id) return false
+  const lines = report.trim().split(/\r?\n/).filter(line => line.trim())
+  return lines.length >= 3 && lines[0] === 'REVIEW ' + id
+    && lines.at(-1) === 'VERDICT: NO FINDINGS'
+    && !lines.slice(1, -1).some(line => /^\s*(?:VERDICT:|REVIEW )/i.test(line))
+}
+
+export function recordReview(root, report) {
+  return withReviewStateLock(root, async () => {
+    const file = reviewFile(root)
+    const review = JSON.parse(await readFile(file, 'utf8'))
+    if (report?.trim().split(/\r?\n/, 1)[0] !== 'REVIEW ' + review.id) {
+      throw new Error('no matching review ID. Current review is unchanged')
+    }
+    await rm(file)
+    if (review.report || !cleanReport(report, review.id) || !matches(review, await candidate(root))) {
+      throw new Error('no matching clean report for this candidate. Restart with npm run review:start')
+    }
+    await save(file, { ...review, report })
+  })
+}
+
+export async function checkCandidate(root, { verify = verifyCandidate, forceFull = false } = {}) {
   const proof = verificationProofPath(root)
-  if (!await exists(proof)) throw new Error('no review verification proof exists; run npm run check before committing')
-  let expected
-  try {
-    expected = JSON.parse(await readFile(proof, 'utf8'))
-  } catch {
-    throw new Error('review verification proof is malformed; run npm run check again')
-  }
-  if (typeof expected?.head !== 'string' || typeof expected.fingerprint !== 'string') {
-    throw new Error('review verification proof is malformed; run npm run check again')
-  }
-  if (head !== expected.head) {
-    await removeIfPresent(proof)
-    await removeIfPresent(verificationVerdictPath(root))
-    throw new Error('HEAD moved after npm run check; run it again and finalize the still-effective review lanes before committing')
-  }
-  const actual = await (options.fingerprint ?? sourceTreeFingerprint)(root)
-  if (actual !== expected.fingerprint) {
-    throw new Error('source tree changed after npm run check; run it again before committing')
-  }
-  const prospective = await (options.indexFingerprint ?? indexTreeFingerprint)(root)
-  if (prospective !== expected.fingerprint) {
-    throw new Error('staged tree differs from the source tree verified by npm run check; stage the complete verified fix or run it again')
-  }
-  const verdict = await readVerdict(root)
-  if (verdict === undefined) {
-    throw new Error('no composite clean review verdict exists; finalize the review lanes after npm run check')
-  }
-  if (verdict.head !== head || verdict.fingerprint !== expected.fingerprint) {
-    await removeIfPresent(verificationVerdictPath(root))
-    throw new Error('the composite verdict does not belong to the verified candidate; finalize the effective lanes again')
-  }
-  const status = await reviewStatus(root, options)
-  if (verdict.base !== status.base || verdict.planHash !== status.planHash) {
-    await removeIfPresent(verificationVerdictPath(root))
-    throw new Error('the composite verdict uses a different review plan; finalize the effective lanes again')
-  }
-  const incomplete = status.lanes.filter(lane => !lane.clean).map(lane => lane.id)
-  if (incomplete.length > 0) {
-    await removeIfPresent(verificationVerdictPath(root))
-    throw new Error(`review lanes are no longer effective: ${incomplete.join(', ')}`)
-  }
-  const effective = status.lanes.map(lane => ({ id: lane.id, fingerprint: lane.fingerprint, evidence: lane.verdict.evidence }))
-  if (stableJson(verdict.lanes) !== stableJson(effective)) {
-    await removeIfPresent(verificationVerdictPath(root))
-    throw new Error('the composite verdict does not match the effective review lanes; finalize them again')
-  }
-  await options.beforeReviewGateReturn?.()
-  const [finalActive, finalActual, finalProspective, finalVerdict, finalStatus] = await Promise.all([
-    validateReviewLedger(root, options),
-    (options.fingerprint ?? sourceTreeFingerprint)(root),
-    (options.indexFingerprint ?? indexTreeFingerprint)(root),
-    readVerdict(root),
-    reviewStatus(root, options),
-  ])
-  const finalHead = (options.head ?? sourceHead)(root)
-  let finalExpected
-  try {
-    finalExpected = JSON.parse(await readFile(proof, 'utf8'))
-  } catch {
-    throw new Error('review state changed while the commit gate was evaluated')
-  }
-  const finalEffective = finalStatus.lanes.map(lane => ({
-    id: lane.id, fingerprint: lane.fingerprint, evidence: lane.verdict?.evidence,
-  }))
-  if (stableJson(finalActive) !== ledgerIdentity || finalHead !== head
-    || finalActual !== actual || finalProspective !== prospective
-    || stableJson(finalExpected) !== stableJson(expected)
-    || stableJson(finalVerdict) !== stableJson(verdict)
-    || finalStatus.base !== status.base || finalStatus.planHash !== status.planHash
-    || finalStatus.lanes.some(lane => !lane.clean)
-    || stableJson(finalEffective) !== stableJson(effective)) {
-    throw new Error('review state changed while the commit gate was evaluated')
-  }
-  return Object.freeze({ state: 'verified', verdict })
+  const current = await candidate(root)
+  await rm(proof, { force: true })
+  const verification = await verify(root, { forceFull, expected: current })
+  return withReviewStateLock(root, async () => {
+    if (current.head !== sourceHead(root)) throw new Error('HEAD changed during deterministic verification')
+    if (!matches(current, await candidate(root))) throw new Error('source tree changed during deterministic verification')
+    await save(proof, { ...current, verification })
+    return { ...current, proof, verification }
+  })
+}
+
+export function preCommit(root) {
+  return withReviewStateLock(root, async () => {
+    const proof = verificationProofPath(root)
+    if (!await exists(proof)) throw new Error('no review verification proof exists. Run npm run check')
+    let expected
+    try {
+      expected = JSON.parse(await readFile(proof, 'utf8'))
+    } catch {
+      throw new Error('verification proof is malformed')
+    }
+    if (!expected?.head || !expected.fingerprint || typeof expected.required !== 'boolean') {
+      throw new Error('verification proof is malformed or obsolete. Run npm run check')
+    }
+    const current = await candidate(root)
+    if (current.head !== expected.head) throw new Error('HEAD moved after npm run check')
+    if (!matches(expected, current)) throw new Error('source tree changed after npm run check')
+    if (indexTreeFingerprint(root) !== current.fingerprint) throw new Error('staged tree differs from the source tree verified by npm run check')
+    if (current.required) {
+      const file = reviewFile(root)
+      const review = await exists(file) && JSON.parse(await readFile(file, 'utf8'))
+      if (!matches(review, current) || !cleanReport(review.report, review.id)) {
+        throw new Error('independent review required. Run npm run review:start')
+      }
+    }
+    if (sourceHead(root) !== current.head || indexTreeFingerprint(root) !== current.fingerprint) {
+      throw new Error('HEAD or index changed during pre-commit')
+    }
+    return { state: 'verified' }
+  })
 }
 
 export function installHook(root) {
@@ -1391,85 +414,26 @@ function option(args, name) {
 }
 
 async function main() {
-  const [command = 'gate', ...args] = process.argv.slice(2)
-  const root = path.resolve(option(args, '--root') ?? process.cwd())
-  if (command === 'create') {
-    const active = await createReviewLedger(root)
-    console.log(`created ${path.relative(root, active)}`)
-    return
-  }
-  if (command === 'plan-create') {
-    const active = await createReviewPlan(root)
-    console.log(`created ${path.relative(root, active)}`)
-    return
-  }
-  if (command === 'plan') {
-    if (args.some(argument => argument === '--plan' || argument.startsWith('--plan='))) {
-      throw new Error(`${ACTIVE_REVIEW_PLAN} is the only supported active review plan`)
+  const [command, ...args] = process.argv.slice(2)
+  const root = path.resolve(option(args, '--root') ?? '.')
+  switch (command) {
+    case 'install-hook': return installHook(root)
+    case 'docs': return verifyCandidate(root, { documentationOnly: true })
+    case 'pre-commit': return preCommit(root)
+    case 'start': {
+      const { id, head, fingerprint } = await beginReview(root)
+      console.log('REVIEW', id)
+      console.log('HEAD', head, 'tree', fingerprint)
+      return
     }
-    const recorded = await recordReviewPlan(root, {
-      base: option(args, '--base'),
-    })
-    const head = sourceHead(root)
-    console.log(`recorded review plan ${recorded.plan.planHash} from ${recorded.plan.base}`)
-    for (const lane of recorded.plan.plan.lanes) {
-      console.log(`review-lane ${lane.id} ${head} ${recorded.fingerprints.get(lane.id)}`)
+    case 'record': return recordReview(root, await readFile(args[0], 'utf8'))
+    case 'check': {
+      const result = await checkCandidate(root, { forceFull: args.includes('--full') })
+      console.log('Verified', result.fingerprint, result.required ? 'independent review required' : 'review exempt')
+      return
     }
-    return
+    default: throw new Error('unknown review command')
   }
-  if (command === 'status') {
-    console.log(JSON.stringify(await reviewStatus(root), null, 2))
-    return
-  }
-  if (command === 'lane-verdict') {
-    const recorded = await recordReviewLaneVerdict(root, {
-      lane: option(args, '--lane'),
-      evidence: option(args, '--evidence'),
-      expectFingerprint: option(args, '--expect-fingerprint'),
-      expectHead: option(args, '--expect-head'),
-    })
-    console.log(`recorded clean review lane ${recorded.verdict.lane} ${recorded.verdict.fingerprint}`)
-    return
-  }
-  if (command === 'finalize') {
-    const recorded = await finalizeReviewVerdict(root)
-    console.log(`recorded composite clean verdict for ${recorded.verdict.head} ${recorded.verdict.fingerprint}`)
-    return
-  }
-  if (command === 'validate') {
-    await validateReviewLedger(root)
-    return
-  }
-  if (command === 'gate') {
-    await gateReviewLedger(root)
-    return
-  }
-  if (command === 'check') {
-    const result = await checkReviewLedger(root, { forceFull: args.includes('--full') })
-    if (result.state === 'archived') console.log(`archived resolved review findings at ${result.destination}`)
-    if (typeof result.head === 'string' && typeof result.fingerprint === 'string') {
-      console.log(`verified ${result.head} ${result.fingerprint}`)
-    }
-    return
-  }
-  if (command === 'docs') {
-    await verifyCandidate(root, { documentationOnly: true })
-    return
-  }
-  if (command === 'pre-commit') {
-    await preCommitReviewLedger(root)
-    return
-  }
-  if (command === 'install-hook') {
-    installHook(root)
-    return
-  }
-  if (command === 'review-clear' || command === 'verdict-clear') {
-    await clearReviewVerdict(root)
-    return
-  }
-  if (command === 'verdict') throw new Error('the verdict command was replaced by plan, lane-verdict, and finalize')
-  throw new Error(`unknown review findings command ${JSON.stringify(command)}`)
 }
 
 export function verificationCommand(options = {}) {
@@ -1486,7 +450,7 @@ function runVerification(root) {
   if (result.status !== 0) throw new Error(`npm run verify failed with exit ${result.status}`)
 }
 
-export async function verifyCandidate(root, { documentationOnly = false, forceFull = false, full = runVerification } = {}) {
+export async function verifyCandidate(root, { documentationOnly = false, forceFull = false, full = runVerification, expected } = {}) {
   if (forceFull) {
     if (documentationOnly) throw new Error('documentation-only and full verification cannot be selected together')
     console.log('Verification scope: full (explicit request)')
@@ -1495,11 +459,10 @@ export async function verifyCandidate(root, { documentationOnly = false, forceFu
   }
   const head = sourceHead(root)
   const snapshot = await sourceTreeSnapshot(root)
-  const previous = head === 'unborn' ? [] : splitGitRecords(gitBytes(root, ['ls-tree', '-r', '-z', '--full-tree', head]))
-    .map(record => {
-      const separator = record.indexOf(0x09)
-      return { identity: record.subarray(0, separator).toString('ascii'), path: record.subarray(separator + 1) }
-    })
+  if (expected && !matches(expected, { head, fingerprint: snapshot.fingerprint })) {
+    throw new Error('candidate changed before verification classification')
+  }
+  const previous = head === 'unborn' ? [] : headEntries(root, head)
   const files = head === 'unborn' ? undefined : documentationChanges(previous, snapshot.entries)
   if (files === undefined) {
     if (documentationOnly) throw new Error('documentation verification requires only ordinary Markdown changes under docs/ or the four root documentation entries')
@@ -1514,7 +477,7 @@ export async function verifyCandidate(root, { documentationOnly = false, forceFu
     files,
     inventory: snapshot.entries.filter(entry => entry.identity.startsWith('100644 blob ')).map(entry => entry.path.toString('utf8')),
   })
-  console.log(`Documentation references passed: ${result.documents} changed or referring documents; semantic claims require independent review`)
+  console.log(`Documentation references passed: ${result.documents} changed or referring documents`)
   return result
 }
 

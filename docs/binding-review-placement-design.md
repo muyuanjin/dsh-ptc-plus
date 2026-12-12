@@ -180,7 +180,7 @@ slot 的迟到、释放、再次声明和功能开关必须测试。缺少所需
 | 日志与请求 | 展示、展开、隐藏和历史查看不新增 event、模型提示词或声明，不影响前缀稳定性、journal 或模块初始化；真实保存沿用已有 notice/catalog 契约。 |
 | 能力生命周期 | 验证既有与当前契约、迟到声明、释放、重挂载和开关。能力缺失时保留紧凑请求与明确不可用提示，没有历史写操作或无效的打开入口；恢复后沿用候选和显隐选择。审批接管不误报能力缺失，不以版本号或新造 slot 代替能力证明。 |
 
-按项目 ledger 流程记录实施发现，按预先声明的独立 review lanes 取得各 lane 的有效 verdict，最终在稳定树上依次运行 `npm run check`、用 `npm run review:finalize` 记录 composite verdict，再运行 `git diff --check HEAD --`。独立审查、确定性测试、实际 UI 验收是不同证据；不能把其中任一项替代其余。提交与发布仍遵循用户授权及独立审查条件。
+提交前遵循[独立复审流程](review-procedure.md)，在稳定候选上运行 `npm run check` 与 `git diff --check HEAD --`。UI 验收单独验证。
 
 悬浮预览可能随多行输入或其他 dock 而被宿主可视区域裁剪。预览只读取自有零高度锚点与 visualViewport，定位独立 Portal 并收紧自有 `max-block-size`，不遍历或读取宿主祖先来推算剩余空间。
 预览关闭、放大、输入入口不可见或卸载时释放动画帧跟踪。

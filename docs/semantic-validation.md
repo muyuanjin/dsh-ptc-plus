@@ -28,7 +28,7 @@ Test262 子集位于 `test/fixtures/test262/`。`manifest.json` 记录上游仓�
 
 当前边界矩阵包括参数默认值闭包与函数体 eval 的组合、六种描述符继承字段与 namespace 反射，以及替换错误构造器后的 eval / Function 失败。装饰器测试用维护中的 TypeScript 标准装饰器 lowering 作独立对照，验证继承属性不成为私有控制状态，同时保留公开 context/access 对象的原型和显式属性读取。资源专项测试把私有栈、函数绑定和 Promise 协议同时替换，并检查 getter/disposer 的原生 caller、receiver、GetMethod 校验顺序、异步间隔和异常身份；原生 Node 24 与强制降级路径比较，Node 22 执行降级路径。真实模块直接持有资源声明，源码重建另经共享语言 lowerer 验证。连续控制台测试跨 cell 保留协议修改，再验证后续计算与恢复，沿用原有资源限额。
 
-失败先写入 checkout-local `REVIEW_FINDINGS.md`，明确规范 owner、共同根因和受影响消费者，再修改实现。源码作用域可见性由 `dynamic-scope-analysis.js` 共享；私有描述符的读写与 Proxy 传输由 `compiler-descriptors.js` 统一处理；`compiler-storage-source.js` 为运行时和独立源码重建提供同一组存储操作；编译失败分类由 `compiler-service.js` 使用编译 realm 的捕获构造器。测试不会使错误抽象自动正确，同类错误跨入口复发时必须纠正其共同边界。
+失败时先明确规范 owner、共同根因和受影响消费者，再修改实现。源码作用域可见性由 `dynamic-scope-analysis.js` 共享；私有描述符的读写与 Proxy 传输由 `compiler-descriptors.js` 统一处理；`compiler-storage-source.js` 为运行时和独立源码重建提供同一组存储操作；编译失败分类由 `compiler-service.js` 使用编译 realm 的捕获构造器。测试不会使错误抽象自动正确，同类错误跨入口复发时必须纠正其共同边界。
 
 ## 发布验证边界
 

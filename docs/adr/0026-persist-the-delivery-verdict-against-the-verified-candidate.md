@@ -1,5 +1,7 @@
 # Persist incremental review lanes against the verified candidate
 
+Superseded by [ADR 0052](0052-require-independent-review-by-risk.md). The following describes the historical process.
+
 ## Problem
 
 A single complete-tree independent review bound a clean conclusion to one tree, but every correction invalidated the whole conclusion. Earlier parallel reviews remained diagnostic transcripts even when a fix could not affect their owners, inputs, assumptions, or consumers. This forced repeated complete review, discouraged early parallelism, and allowed review boundaries to drift during execution without a machine-visible plan. Retaining every earlier conclusion without dependency information would be unsound for the opposite reason: a change to a shared owner can invalidate consumers whose own files did not change.

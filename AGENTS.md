@@ -9,6 +9,6 @@ Keep [Chinese](README.md) and [English](README.en.md) guidance aligned for user-
 Consult the applicable procedure before acting.
 
 - Use [focused checks and change classification](docs/verification.md) during development.
-- Follow [independent review](docs/review-procedure.md) for findings, parallel review lanes and commit finalization. Commit or push only with explicit authorization.
+- Follow [independent review](docs/review-procedure.md) for risk assessment and commit authorization. Commit or push only with explicit authorization.
 - Before preparing a release, read [publishing](docs/publishing.md), [coverage](docs/release-coverage.md) and [release notes](docs/release-notes.md).
 - Model runs require explicit authorization and [configuration preflight](docs/evaluation.md#configuration-preflight).

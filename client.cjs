@@ -1242,7 +1242,7 @@ var PLAN_OVERAGE = "Explicit full contracts exceed the configured budget by {ove
 var RESULT_ENVELOPE = "output exceeded {maxOutputBytes} bytes; this cell was discarded and the worker reset. Only bindings in the verified recovery frontier can be restored. External effects may already have occurred and are not undone. For future cells, bound console output and return a smaller value; do not assume this cell's values remain available.";
 var GUIDANCE_OPENING = "`run_code` continues one persistent PTC REPL. Use Node.js modules in the cell; use external processes when their environment is needed. Ordinary top-level bindings remain available to later cells, so reuse them instead of resending setup code. Choose the smallest cell that answers the request and return only the value the next step needs.";
 var GUIDANCE_ERROR_RECOVERY = "After an execution error, earlier statements may have taken effect. Inspect relevant values in a short cell, then continue from them; repeat external operations only when their retry rules and current results establish safety. `edit_run_code` edits and reruns a complete cell.";
-var GUIDANCE_CELL_CONVENTIONS = "## Cell conventions\nUse `return` for an explicit result and `console` for logs. Return supported values directly, including undefined, NaN, infinities, -0 and BigInt; JSON.stringify loses distinctions or rejects BigInt. Do not mix BigInt with Number arithmetic; use a BigInt literal or convert explicitly. Keep functions, Date, Map and other unsupported values in bindings; return needed data or type observations. Native `tools.*` arguments must satisfy their own JSON schemas; PTC value transport does not widen those contracts. Keep large inspection results in bindings or reduce them to targeted excerpts: `tools.read` is bounded inspection, not a lossless whole-file reader. Relative filesystem, path and default child-process operations use the current working directory at the time they run; a successful in-cell `tools.working_directory({ cd })` applies to the rest of that cell, while cell imports and `import.meta` keep the directory the cell started in, and `process.chdir` is unavailable.";
+var GUIDANCE_CELL_CONVENTIONS = "## Cell conventions\nUse `return` for an explicit result and `console` for logs. Return supported values directly, including undefined, NaN, infinities, -0 and BigInt; JSON.stringify loses distinctions or rejects BigInt. Do not mix BigInt with Number arithmetic; use a BigInt literal or convert explicitly. Keep functions, Error, Date, Map and other unsupported values in bindings; return needed data or type observations. Native `tools.*` arguments must satisfy their own JSON schemas; PTC value transport does not widen those contracts. Keep large inspection results in bindings or reduce them to targeted excerpts: `tools.read` is bounded inspection, not a lossless whole-file reader. Relative filesystem, path and default child-process operations use the current working directory at the time they run; only when listed in the active SDK, a successful `tools.working_directory({ cd })` changes the directory for the rest of that cell, while cell imports and `import.meta` keep the directory the cell started in, and `process.chdir` is unavailable.";
 var GUIDANCE_CAPABILITIES = "## Available capabilities\nUse `capabilities.tree()`, `capabilities.find()`, and `capabilities.inspect()` for unfamiliar program APIs; Reserve `code.run` for isolated execution of source held as data.\nProgram API references expire when their cell ends. Reusable helpers must read the current namespace when called, for example `async function readNow(args) { return tools.read(args) }`, instead of retaining an earlier `tools` object or method. Completed-cell callbacks cannot call program APIs.";
 var GUIDANCE_EXECUTION_WORLD = "Native tool availability depends on the current DSH profile and execution world; inspect executables, shells, and paths instead of assuming Windows, WSL, POSIX, or a particular shell.";
 var RUN_CODE_TOOL_DESCRIPTION = "Evaluate the next TypeScript cell in this session-bound persistent REPL, reusing earlier top-level bindings. Use `code` for the cell and `description` for its short UI summary. Successful image-bearing subtool results are attached after the cell.";
@@ -2430,7 +2430,7 @@ var WHOLE_ENTRY_JOURNAL_FIELDS = /* @__PURE__ */ new Set(["version", "bindingPol
 var PER_NAME_JOURNAL_FIELDS = /* @__PURE__ */ new Set([...WHOLE_ENTRY_JOURNAL_FIELDS, "userBindingsShadowPolicy", "userBindingNames"]);
 var LANGUAGE_SEMANTICS_JOURNAL_FIELDS = /* @__PURE__ */ new Set([...PER_NAME_JOURNAL_FIELDS, "languageSemantics"]);
 var MODULE_TRANSFORM_JOURNAL_FIELDS = /* @__PURE__ */ new Set([...LANGUAGE_SEMANTICS_JOURNAL_FIELDS, "moduleTransform"]);
-var JOURNAL_FIELDS = /* @__PURE__ */ new Set([...MODULE_TRANSFORM_JOURNAL_FIELDS, "executionCwd", "values", "unrecordedBindings"]);
+var JOURNAL_FIELDS = /* @__PURE__ */ new Set([...MODULE_TRANSFORM_JOURNAL_FIELDS, "executionCwd", "cellSurface", "values", "unrecordedBindings"]);
 var FINGERPRINT_REUSE_JOURNAL_FIELDS = new Set([...WHOLE_ENTRY_JOURNAL_FIELDS].filter((field) => field !== "userBindingsReusePolicy"));
 var RELATIONLESS_JOURNAL_FIELDS = new Set([...FINGERPRINT_REUSE_JOURNAL_FIELDS].filter((field) => field !== "userBindingsFingerprint"));
 var PREDECESSOR_JOURNAL_FIELDS = /* @__PURE__ */ new Set(["version", "bindingMode", "rewritePolicy", "status", "calls", "operations", "confirms", "diagnostics", "completion", "volatileReason"]);
@@ -2528,16 +2528,21 @@ function normalizeLanguageSemantics(value) {
 // internal/module-transform-contract.js
 var LEGACY_USER_BINDING_TRANSFORM = "amaro@1.1.11";
 var PREVIOUS_USER_BINDING_TRANSFORM = "stateful-module-v1+amaro@1.1.11";
-var USER_BINDING_TRANSFORM = "stateful-module-v2+amaro@1.1.11";
+var PRIOR_BINDING_ANALYSIS = "stateful-module-v2+amaro@1.1.11";
+var USER_BINDING_TRANSFORM = "stateful-module-v3+amaro@1.1.11";
+function usesProgramBindings(transform) {
+  return transform === USER_BINDING_TRANSFORM || transform === PRIOR_BINDING_ANALYSIS;
+}
 var PROTECTED_MODULE_TRANSFORM = "protected-module-v1+amaro@1.1.11";
 var MODULE_TRANSFORMS = /* @__PURE__ */ new Set([
   LEGACY_USER_BINDING_TRANSFORM,
   PREVIOUS_USER_BINDING_TRANSFORM,
+  PRIOR_BINDING_ANALYSIS,
   USER_BINDING_TRANSFORM,
   PROTECTED_MODULE_TRANSFORM
 ]);
 function isStatefulUserBindingTransform(transform) {
-  return transform === USER_BINDING_TRANSFORM || transform === PREVIOUS_USER_BINDING_TRANSFORM;
+  return usesProgramBindings(transform) || transform === PREVIOUS_USER_BINDING_TRANSFORM;
 }
 function moduleTransformMatchesLanguage(transform, languageSemantics) {
   return languageSemantics === "stateful-v1" ? isStatefulUserBindingTransform(transform) : languageSemantics === "protected-v1" ? transform === PROTECTED_MODULE_TRANSFORM : languageSemantics === "legacy-v1" ? transform === LEGACY_USER_BINDING_TRANSFORM : false;
@@ -12410,6 +12415,7 @@ function createCapabilitySurfaceView(React32, { commands, bindingCommands, Modal
         return row.session?.recorded === true ? `${record3} \xB7 ${t2(ADOPTION_WORDS[adoptionOf(row)])}` : `${record3} \xB7 ${t2("capabilities.word.unwritten")}`;
       }
       const record2 = t2("capabilities.word.sessionRecord");
+      const describe = (dimension, value) => dimension === "availability" ? word(value) : t2("capabilities.dimension.disclosure") + " \xB7 " + word(value);
       const statedDimensions = DIMENSIONS2;
       const layerWord = (layer2, dimension) => rows.find((candidate) => candidate.id === layer2)?.record?.[dimension];
       const own2 = statedDimensions.filter((dimension) => recordWord(row, dimension) !== void 0 && recordLayer(row, dimension) === null);
@@ -12418,10 +12424,10 @@ function createCapabilitySurfaceView(React32, { commands, bindingCommands, Modal
         const layer2 = recordLayer(row, dimension);
         if (layer2 === null) continue;
         const stated = layerWord(layer2, dimension);
-        byLayer.set(layer2, [...byLayer.get(layer2) ?? [], ...stated === void 0 ? [] : [`${dimension} ${stated}`]]);
+        byLayer.set(layer2, [...byLayer.get(layer2) ?? [], ...stated === void 0 ? [] : [describe(dimension, stated)]]);
       }
       const parts = [
-        ...own2.length === 0 ? [] : [own2.map((dimension) => `${dimension} ${recordWord(row, dimension)}`).join(" \xB7 ")],
+        ...own2.length === 0 ? [] : [own2.map((dimension) => describe(dimension, recordWord(row, dimension))).join(" \xB7 ")],
         ...[...byLayer].map(([layer2, stated]) => stated.length === 0 ? t2("capabilities.receipt.layer", { layer: layer2 }) : `${t2("capabilities.receipt.layer", { layer: layer2 })} \xB7 ${stated.join(" \xB7 ")}`)
       ];
       return parts.length === 0 ? `${record2} \xB7 ${t2("capabilities.word.unwritten")}` : `${record2} \xB7 ${parts.join(" \xB7 ")}`;
@@ -12540,6 +12546,8 @@ function createCapabilitySurfaceView(React32, { commands, bindingCommands, Modal
       h("div", { className: "ptcPlusCapabilityIdentityText" }, identityName(row), identityId(row))
     );
     const cellsOf = (row) => {
+      const receipt2 = receiptOf(row);
+      const plan = ["closed", "on-demand", "full", "host"].includes(row.lastSelection) ? t2("capabilities.lastPlan", { state: word(row.lastSelection) }) : void 0;
       const cells = {
         object: identityCell(row),
         type: h("span", { className: "ptcPlusCapabilityBadge", "data-kind": badgeOf(row) }, t2(`capabilities.type.${badgeOf(row)}`)),
@@ -12548,7 +12556,7 @@ function createCapabilitySurfaceView(React32, { commands, bindingCommands, Modal
         savedDisclosure: savedDisclosureCell(row),
         sessionEnabled: sessionAvailabilityCell(row),
         sessionDisclosure: sessionDisclosureCell(row),
-        receipt: h("span", { className: "ptcPlusSessionCapabilityReceipt", title: receiptOf(row) }, receiptOf(row))
+        receipt: h("span", { className: "ptcPlusSessionCapabilityReceipt", title: plan ? plan + "\n" + receipt2 : receipt2 }, plan ?? receipt2)
       };
       return cells;
     };
@@ -15668,13 +15676,14 @@ function createAuthoringView(React32, deps) {
 }
 
 // internal/binding-toggle-receipt.js
-var PREFIX2 = "Global binding configuration saved. This does not prove model catalog delivery or worker initialization:\n";
+var PREFIX2 = "Global binding setting saved:\n";
+var LEGACY_PREFIX = "Global binding configuration saved. This does not prove model catalog delivery or worker initialization:\n";
 function valid(receipt) {
   return receipt?.schema === "ptc-binding-toggle/v1" && typeof receipt.id === "string" && receipt.id.length > 0 && receipt.id.length <= 64 && typeof receipt.name === "string" && receipt.name.length <= 256 && typeof receipt.enabled === "boolean" && Number.isSafeInteger(receipt.revision) && receipt.revision >= 0 && Object.keys(receipt).length === 5;
 }
 function readBindingToggle(message) {
   const receipt = message?.source?.receipt;
-  return isPtcMessageSource(message?.source) && message.source.form === "binding-toggle" && valid(receipt) && message.content?.length === 1 && message.content[0]?.type === "text" && message.content[0].text === PREFIX2 + JSON.stringify(receipt) ? receipt : void 0;
+  return isPtcMessageSource(message?.source) && message.source.form === "binding-toggle" && valid(receipt) && message.content?.length === 1 && message.content[0]?.type === "text" && [PREFIX2, LEGACY_PREFIX].some((prefix) => message.content[0].text === prefix + JSON.stringify(receipt)) ? receipt : void 0;
 }
 
 // src/client-binding-toggle.js
@@ -42120,7 +42129,7 @@ var CHROME_COPY = Object.freeze({
     "capabilities.combination.same": "\u51BB\u7ED3\u6765\u6E90\u4E0E\u5DF2\u4FDD\u5B58\u8BBE\u7F6E\u4E00\u81F4\uFF1B\u4E34\u65F6\u8986\u76D6\u53E6\u884C\u4FDD\u7559\u3002",
     "capabilities.combination.overrides": "\u6709\u672C\u4F1A\u8BDD\u4E34\u65F6\u8986\u76D6\uFF0C\u5B9E\u9645\u89C4\u5219\u89C1\u9010\u9879\u65B9\u6848\u3002",
     "capabilities.combination.inspectPlan": "\u67E5\u770B\u9010\u9879\u65B9\u6848",
-    "capabilities.combination.noPlan": "\u5C1A\u672A\u89C2\u5BDF\u5230\u6B64\u4F1A\u8BDD\u7684\u51BB\u7ED3\u65B9\u6848\uFF0C\u4E0D\u80FD\u6839\u636E\u4FDD\u5B58\u8BBE\u7F6E\u63A8\u65AD\u3002",
+    "capabilities.combination.noPlan": "\u6682\u672A\u83B7\u53D6\u5230\u5F53\u524D\u4F1A\u8BDD\u7684\u914D\u7F6E\u3002",
     "capabilities.effect.paused": "\u8BBE\u7F6E\u5DF2\u4FDD\u7559\uFF0C\u6574\u7EC4\u6682\u505C\u671F\u95F4\u4E0D\u5E94\u7528\u3002",
     "capabilities.effect.rulesOff": "\u80FD\u529B\u914D\u7F6E\u6CBF\u7528 DSH\uFF1B\u91C7\u96C6\u3001\u6062\u590D\u548C\u9884\u89C8\u53EF\u5355\u72EC\u9009\u7528\u3002",
     "capabilities.effect.sourceClosed": "\u6765\u6E90\u5173\u95ED\u4F18\u5148\u4E8E\u5355\u9879\u5F00\u542F\uFF0C\u5355\u9879\u504F\u597D\u4ECD\u4FDD\u7559\u3002",
@@ -42151,13 +42160,13 @@ var CHROME_COPY = Object.freeze({
     "capabilities.batch.address.saved": "\u4FDD\u5B58",
     "capabilities.batch.address.session": "\u672C\u4F1A\u8BDD",
     "capabilities.surface.settingsTitle": "\u80FD\u529B\u9762 \xB7 \u65B0\u4F1A\u8BDD\u9ED8\u8BA4",
-    "capabilities.surface.addresses.session": "\u5730\u5740\u96C6\uFF1A\u65B0\u4F1A\u8BDD\u9ED8\u8BA4\uFF08\u4FDD\u5B58\uFF09\xB7 \u672C\u4F1A\u8BDD\u8BB0\u5F55\uFF08{session}\uFF09",
-    "capabilities.surface.addresses.settings": "\u5730\u5740\u96C6\uFF1A\u65B0\u4F1A\u8BDD\u9ED8\u8BA4\uFF08\u4FDD\u5B58\uFF09",
+    "capabilities.surface.addresses.session": "\u9ED8\u8BA4\u8BBE\u7F6E\u4E0E\u5F53\u524D\u4F1A\u8BDD\uFF08{session}\uFF09",
+    "capabilities.surface.addresses.settings": "\u65B0\u4F1A\u8BDD\u9ED8\u8BA4\u8BBE\u7F6E",
     "capabilities.control.savedEnabled": "\u4FDD\u5B58\xB7\u542F\u7528\uFF1A{name}",
     "capabilities.control.savedDisclosure": "\u4FDD\u5B58\xB7\u62AB\u9732\uFF1A{name}",
     "capabilities.control.sessionEnabled": "\u672C\u4F1A\u8BDD\xB7\u542F\u7528\uFF1A{name}",
     "capabilities.control.sessionDisclosure": "\u672C\u4F1A\u8BDD\xB7\u62AB\u9732\uFF1A{name}",
-    "capabilities.batch.effectSession": "\u5199\u5165\u7684\u662F\u672C\u4F1A\u8BDD\u8BB0\u5F55\uFF1A\u672C\u4F1A\u8BDD\u7684\u4E0B\u4E00\u6B21\u83B7\u51C6\u6B65\u9AA4\u8BFB\u53D6\u5B83\uFF0C\u5176\u4ED6\u4F1A\u8BDD\u4E0D\u53D7\u5F71\u54CD\u3002",
+    "capabilities.batch.effectSession": "\u4EC5\u5BF9\u5F53\u524D\u4F1A\u8BDD\u751F\u6548\u3002",
     "capabilities.batch.effect": "\u786E\u8BA4\u540E\u9010\u4E2A\u5199\u5165\u8FD9\u4E9B\u5355\u9879\u8BBE\u7F6E\uFF0C\u672A\u4FEE\u6539\u7684\u7EF4\u5EA6\u4FDD\u6301\u4E0D\u53D8\uFF1B\u65B0\u4F1A\u8BDD\u91C7\u7528\uFF0C\u5DF2\u6709\u4F1A\u8BDD\u9700\u660E\u786E\u5237\u65B0\u3002",
     "capabilities.batch.selected": "\u5DF2\u9009\u62E9 {count} \u9879\u80FD\u529B",
     "capabilities.selectForBatch": "\u9009\u62E9 {name}",
@@ -42241,13 +42250,14 @@ var CHROME_COPY = Object.freeze({
     "capabilities.word.automatic": "\u81EA\u52A8",
     "capabilities.word.inherit": "\u7EE7\u627F",
     "capabilities.word.perMember": "\u5404\u6210\u5458\u81EA\u5B9A",
-    "capabilities.word.unwritten": "\u672A\u5199\u4E0B",
-    "capabilities.word.sessionRecord": "\u672C\u4F1A\u8BDD\u8BB0\u5F55",
-    "capabilities.word.bindingRecord": "\u7ED1\u5B9A\u91C7\u7EB3\u8BB0\u5F55",
-    "capabilities.word.host": "\u4EBA\u673A\xB7\u539F\u6587\xB7\u9996\u8F6E",
-    "capabilities.word.full": "\u4EBA\u673A\xB7\u5168\u6587\xB7\u9996\u8F6E",
-    "capabilities.word.on-demand": "\u4EC5\u6A21\u578B\xB7\u76EE\u5F55\xB7\u9996\u8F6E",
-    "capabilities.word.adaptive": "\u4EC5\u6A21\u578B\xB7\u5206\u914D\xB7\u4E0D\u91CD\u8BFB",
+    "capabilities.word.unwritten": "\u672A\u5355\u72EC\u8BBE\u7F6E",
+    "capabilities.lastPlan": "\u4E0A\u6B21\u65B9\u6848 \xB7 {state}",
+    "capabilities.word.sessionRecord": "\u672C\u4F1A\u8BDD",
+    "capabilities.word.bindingRecord": "\u672C\u4F1A\u8BDD\u7ED1\u5B9A",
+    "capabilities.word.host": "\u5BBF\u4E3B\u539F\u6587",
+    "capabilities.word.full": "\u5B8C\u6574\u8BF4\u660E",
+    "capabilities.word.on-demand": "\u6309\u9700\u52A0\u8F7D",
+    "capabilities.word.adaptive": "\u81EA\u52A8\u5206\u914D",
     "capabilities.word.use": "\u4F7F\u7528",
     "capabilities.word.skip": "\u4E0D\u4F7F\u7528",
     "capabilities.word.damaged": "\u8BB0\u5F55\u635F\u574F",
@@ -42281,15 +42291,15 @@ var CHROME_COPY = Object.freeze({
     "capabilities.commandFailed": "\u80FD\u529B\u547D\u4EE4\u5931\u8D25\u3002",
     "capabilities.receipt.saved-only": "\u5168\u5C40\u9009\u62E9\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u4F1A\u8BDD {session} \u66F4\u65B0\u5931\u8D25\uFF1B\u8BF7\u8BFB\u53D6\u5F53\u524D\u65B9\u6848\u5E76\u91CD\u8BD5\u3002{error}",
     "capabilities.receipt.recorded": "\u4F1A\u8BDD {session} \u7684\u80FD\u529B\u5DF2\u66F4\u65B0\u3002",
-    "capabilities.receipt.pending": "\u4F1A\u8BDD {session} \u7684\u80FD\u529B\u5DF2\u51C6\u5907\uFF0C\u5C06\u5728\u9996\u6B21\u63A5\u53D7\u7684\u6A21\u578B\u6B65\u9AA4\u751F\u6548\u3002",
+    "capabilities.receipt.pending": "\u4F1A\u8BDD {session} \u5C06\u5728\u4E0B\u6B21\u8BF7\u6C42\u65F6\u4F7F\u7528\u65B0\u8BBE\u7F6E\u3002",
     "capabilities.receipt.paused": "\u80FD\u529B\u4E0E\u4E0A\u4E0B\u6587\u5DF2\u5173\u95ED\uFF1B\u4F1A\u8BDD {session} \u6CBF\u7528\u5BBF\u4E3B\u80FD\u529B\u3002",
     "capabilities.receipt.off": "\u80FD\u529B\u7BA1\u7406\u5DF2\u5173\u95ED\uFF1B\u4F1A\u8BDD {session} \u6CBF\u7528\u5BBF\u4E3B\u80FD\u529B\u3002",
     "capabilities.receipt.usage": "\u4F7F\u7528 /capabilities \u67E5\u770B\uFF0C\u6216 /capabilities refresh \u540C\u6B65\u5DF2\u4FDD\u5B58\u8BBE\u7F6E\u3002",
     "capabilities.receipt.layer": "\u7ECF {layer}",
     "capabilities.receipt.record": "\u4F1A\u8BDD {session} \u5DF2\u8BB0\u5F55 {record}\u3002",
     "capabilities.receipt.record.global": "\u5168\u5C40\u8BBE\u7F6E\u5DF2\u8BB0\u5F55 {record}\u3002",
-    "bindings.toggleEnabled": "\u5DF2\u4FDD\u5B58\u201C{name}\u201D\u7684\u542F\u7528\u9009\u62E9\uFF1B\u6A21\u578B\u76EE\u5F55\u5728\u4E0B\u4E00\u6B21\u83B7\u51C6\u6B65\u9AA4\u66F4\u65B0\uFF0C\u7A0B\u5E8F\u503C\u5C1A\u672A\u8BC1\u660E\u521D\u59CB\u5316\u3002",
-    "bindings.toggleDisabled": "\u5DF2\u4FDD\u5B58\u201C{name}\u201D\u7684\u505C\u7528\u9009\u62E9\uFF1B\u6A21\u578B\u76EE\u5F55\u5728\u4E0B\u4E00\u6B21\u83B7\u51C6\u6B65\u9AA4\u64A4\u9500\uFF0C\u4E0D\u64A4\u9500\u5DF2\u7ECF\u53D1\u751F\u7684\u6548\u679C\u3002",
+    "bindings.toggleEnabled": "\u5DF2\u542F\u7528\u201C{name}\u201D\u3002",
+    "bindings.toggleDisabled": "\u5DF2\u505C\u7528\u201C{name}\u201D\u3002",
     "capabilities.observationGroup": "\u53EA\u8BFB\u4F1A\u8BDD\u89C2\u5BDF",
     "capabilities.observationSession": "\u89C2\u5BDF\u4F1A\u8BDD",
     "capabilities.observationOnly": "\u4EC5\u67E5\u770B\u5F53\u524D\u76EE\u5F55\u7684\u7EDF\u8BA1\u548C\u9884\u7B97\uFF0C\u4E0D\u4FEE\u6539\u4F1A\u8BDD\u65B9\u6848\u3002",
@@ -42629,7 +42639,7 @@ var CHROME_COPY = Object.freeze({
     "execution.input": "TypeScript \u547D\u4EE4",
     "execution.restarted": "\u5DF2\u4ECE\u5F53\u524D\u8349\u7A3F\u91CD\u65B0\u5F00\u59CB",
     "execution.truncated": "\u8BB0\u5F55\u5DF2\u622A\u65AD",
-    "bindings.saved": "\u6761\u76EE\u5DF2\u4FDD\u5B58\uFF1B\u4ECE\u4E0B\u4E00\u6B21 run_code \u8BF7\u6C42\u751F\u6548\u3002",
+    "bindings.saved": "\u5DF2\u4FDD\u5B58\u3002",
     "bindings.valid": "\u6E90\u7801\u4E0E\u6D3E\u751F\u58F0\u660E\u6709\u6548\u3002",
     "bindings.removed": "\u6761\u76EE\u5DF2\u5220\u9664\u3002",
     "bindings.imported": "\u6E90\u7801\u5DF2\u5BFC\u5165\u4E3A\u505C\u7528\u6761\u76EE\u3002",
@@ -42787,13 +42797,13 @@ var CHROME_COPY = Object.freeze({
     "capabilities.batch.address.saved": "Saved",
     "capabilities.batch.address.session": "This session",
     "capabilities.surface.settingsTitle": "Capability surface \xB7 new-session default",
-    "capabilities.surface.addresses.session": "Addresses: new-session default (saved) \xB7 this session's record ({session})",
-    "capabilities.surface.addresses.settings": "Addresses: new-session default (saved)",
+    "capabilities.surface.addresses.session": "Defaults and current session ({session})",
+    "capabilities.surface.addresses.settings": "New session defaults",
     "capabilities.control.savedEnabled": "Saved \xB7 on: {name}",
     "capabilities.control.savedDisclosure": "Saved \xB7 disclosure: {name}",
     "capabilities.control.sessionEnabled": "This session \xB7 on: {name}",
     "capabilities.control.sessionDisclosure": "This session \xB7 disclosure: {name}",
-    "capabilities.batch.effectSession": "This writes this session's record: its next accepted step reads it, and other sessions are unaffected.",
+    "capabilities.batch.effectSession": "Applies only to this session.",
     "capabilities.batch.effect": "Confirm writes each of these item preferences in turn, preserving unchanged dimensions. New sessions use them; existing sessions require explicit refresh.",
     "capabilities.batch.selected": "Selected {count} capabilities",
     "capabilities.selectForBatch": "Select {name}",
@@ -42877,13 +42887,14 @@ var CHROME_COPY = Object.freeze({
     "capabilities.word.automatic": "Automatic",
     "capabilities.word.inherit": "Inherit",
     "capabilities.word.perMember": "Per member",
-    "capabilities.word.unwritten": "Not written",
-    "capabilities.word.sessionRecord": "This session's record",
-    "capabilities.word.bindingRecord": "Binding adoption record",
-    "capabilities.word.host": "both\xB7source\xB7turn1",
-    "capabilities.word.full": "both\xB7full\xB7turn1",
-    "capabilities.word.on-demand": "model\xB7listing\xB7turn1",
-    "capabilities.word.adaptive": "model\xB7share\xB7no-reread",
+    "capabilities.word.unwritten": "No override",
+    "capabilities.lastPlan": "Last plan \xB7 {state}",
+    "capabilities.word.sessionRecord": "This session",
+    "capabilities.word.bindingRecord": "Session binding",
+    "capabilities.word.host": "Host text",
+    "capabilities.word.full": "Full description",
+    "capabilities.word.on-demand": "On demand",
+    "capabilities.word.adaptive": "Adaptive",
     "capabilities.word.use": "Use",
     "capabilities.word.skip": "Do not use",
     "capabilities.word.damaged": "Record damaged",
@@ -42917,15 +42928,15 @@ var CHROME_COPY = Object.freeze({
     "capabilities.commandFailed": "Capability command failed.",
     "capabilities.receipt.saved-only": "Global choice saved, but session {session} could not be updated. Inspect its plan and retry. {error}",
     "capabilities.receipt.recorded": "Capabilities updated for session {session}.",
-    "capabilities.receipt.pending": "Capabilities prepared for session {session}; they take effect at its first accepted model step.",
+    "capabilities.receipt.pending": "Session {session} will use these settings on its next request.",
     "capabilities.receipt.paused": "Capabilities and context are off; session {session} stays with the Host capabilities.",
     "capabilities.receipt.off": "Capability management is off; session {session} stays with the Host capabilities.",
     "capabilities.receipt.usage": "Use /capabilities to inspect or /capabilities refresh to apply saved settings.",
     "capabilities.receipt.layer": "via {layer}",
     "capabilities.receipt.record": "Session {session} recorded {record}.",
     "capabilities.receipt.record.global": "Global settings recorded {record}.",
-    "bindings.toggleEnabled": "Enabled \u201C{name}\u201D in saved configuration. The model catalog updates at the next accepted step; worker initialization is not yet established.",
-    "bindings.toggleDisabled": "Disabled \u201C{name}\u201D in saved configuration. The model catalog withdraws it at the next accepted step; earlier effects are unchanged.",
+    "bindings.toggleEnabled": "Enabled \u201C{name}\u201D.",
+    "bindings.toggleDisabled": "Disabled \u201C{name}\u201D.",
     "capabilities.observationGroup": "Read-only session observation",
     "capabilities.observationSession": "Observation session",
     "capabilities.observationOnly": "Inspect current-directory statistics and allocation without changing the session plan.",
@@ -43262,7 +43273,7 @@ var CHROME_COPY = Object.freeze({
     "execution.input": "TypeScript command",
     "execution.restarted": "Started again from the current draft",
     "execution.truncated": "Record truncated",
-    "bindings.saved": "Entry saved; it takes effect from the next run_code request.",
+    "bindings.saved": "Entry saved.",
     "bindings.valid": "Source and derived declaration are valid.",
     "bindings.removed": "Entry removed.",
     "bindings.imported": "Source imported as a disabled entry.",

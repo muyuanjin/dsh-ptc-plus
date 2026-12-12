@@ -27,8 +27,17 @@ export function adaptNativeRootDynamic(prepared, options, originalSource) {
     .map(declaration => ({ name: declaration.name, writable: declaration.writable,
       nativeLexical: nativeLexicals.has(declaration.name),
       import: prepared.imports.get(declaration.name) }))
+  // Native lexical declarations outlive the cell. Reserve compiler names
+  // alongside the captured environment for subsequent compilations.
+  const scratchNames = new Set()
+  const allocateScratch = purpose => {
+    const name = allocate(purpose)
+    scratchNames.add(name)
+    return name
+  }
   const dynamic = adaptDynamicCell(marked.code, marked.sourceMap, { nativeRoot: true,
-    environmentGlobal: global, reservedBindings, internalBindings: prepared.importNamespaces,
+    environmentGlobal: global, reservedBindings, historicalSurface: options.historicalSurface,
+    ...(options.historicalSurface ? {} : { allocateScratch }), internalBindings: prepared.importNamespaces,
     originalSource, parserPlugins: CELL_PARSER_PLUGINS, nativeAwait, logicalRoots: logicalRoots.length > 0 })
   const callableSources = collectCallableSources(dynamic.code, marked.callableSources, parser)
   return { ...prepared, code: dynamic.code, sourceMap: dynamic.sourceMap, nativeLexicals,
@@ -36,7 +45,7 @@ export function adaptNativeRootDynamic(prepared, options, originalSource) {
       known: [...options.knownBindings ?? []], established, candidates: [...options.rootCandidates ?? []],
       dynamicOrigins: options.dynamicOrigins ?? [], legacyImports: [...options.importBindings ?? []],
     } }),
-    importNamespaces: new Set([...prepared.importNamespaces, dynamic.dynamicEnvironmentName]),
+    importNamespaces: new Set([...prepared.importNamespaces, dynamic.dynamicEnvironmentName, ...scratchNames]),
     moduleLoads: [...prepared.moduleLoads, { operation: 'native-dynamic', global, callableSources, awaitRoot: nativeAwait,
       nativeLexicals: [...options.nativeLexicalBindings ?? []],
       logicalRoots, writableRoots: logicalRoots.filter(name => options.writableBindings?.has(name)), nativePublications }] }

@@ -1,3 +1,4 @@
+import { usesProgramBindings } from './module-transform-contract.js'
 import { parse } from '@babel/parser'
 import { AMBIENT_GLOBALS, renderDurabilityReasons } from './module-policy.js'
 import { CELL_PARSER_PLUGINS, normalizeTypeScriptValues } from './repl-scope-normalizer.js'
@@ -212,7 +213,11 @@ function parameter(source, node, index, typeNames, typeContext, usedTypeNames) {
   const optional = node?.type === 'AssignmentPattern'
   const target = optional ? node.left : node
   if (target?.type !== 'Identifier') return `arg${index}: unknown`
-  return `${target.name}${optional || target.optional === true ? '?' : ''}: ${annotation(source, target, typeNames, typeContext, usedTypeNames)}`
+  const type = optional && typeContext.defaults && target.typeAnnotation === undefined
+    && ['StringLiteral', 'NumericLiteral', 'BigIntLiteral', 'BooleanLiteral', 'TemplateLiteral'].includes(node.right.type)
+    ? inferredType(source, node.right, 0, typeContext, usedTypeNames)
+    : annotation(source, target, typeNames, typeContext, usedTypeNames)
+  return `${target.name}${optional || target.optional === true ? '?' : ''}: ${type}`
 }
 
 function returnType(source, node, typeNames, typeContext, usedTypeNames) {
@@ -616,7 +621,8 @@ function analyzeExportedSymbols(source, transform) {
     }
   }
   const typeContext = {
-    modern: transform === USER_BINDING_TRANSFORM,
+    modern: usesProgramBindings(transform),
+    defaults: transform === USER_BINDING_TRANSFORM,
     importedNames,
     localDeclarations,
     localValues: localValueNames,
@@ -691,10 +697,10 @@ function analyzeSourceDurability(source, transform) {
   const javascript = transformTypeScriptSource(compiled.classificationCode,
     transform === LEGACY_USER_BINDING_TRANSFORM ? {} : { module: true, transform: { tsEnumIsMutable: true } }).code
   const prepared = transform !== LEGACY_USER_BINDING_TRANSFORM
-    ? classifyDurability(javascript, new Set(), { sourceType: 'module',
+    ? classifyDurability(javascript, new Set(), { sourceType: 'module', historicalAssertions: transform !== USER_BINDING_TRANSFORM,
       internalModules: new Set([new URL('./stateful-module-runtime.js', import.meta.url).href]) })
     : prepareProgram(javascript, {
-    languageSemantics: 'legacy-v1',
+    languageSemantics: 'legacy-v1', historicalAssertions: true,
     knownBindings: new Set(),
     bindingPolicy: { variableRedeclarations: true, functionClassRedeclarations: true },
     reservedBindings: new Set(),

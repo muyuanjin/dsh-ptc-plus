@@ -90,7 +90,7 @@ test('confirmed binding toggles publish a configuration receipt without waking o
   assert.equal(result.ok, true)
   const receipts = session.snapshotEvents().filter(event => event.type === 'user/message').map(event => readBindingToggle(event.data)).filter(Boolean)
   assert.deepEqual(receipts, [{ schema: 'ptc-binding-toggle/v1', id: 'x', name: 'x', enabled: true, revision: 4 }])
-  assert.match(session.deriveMessages()[1].content[0].text, /does not prove model catalog delivery or worker initialization/)
+  assert.match(session.deriveMessages()[1].content[0].text, /Global binding setting saved/)
   store.setEnabled = async () => { throw new Error('CAS conflict') }
   assert.equal((await call(target, 'disable', { id: 'x', expectedRevision: 3 })).ok, false)
   assert.equal(session.snapshotEvents().length, 2)

@@ -1,3 +1,4 @@
+import { deflateRawSync, inflateRawSync } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { identifier, exportedSymbols, sourceDurability } from './compiler-service.js'
 import { assertOwnFields, isRecord } from './record-utils.js'
@@ -214,6 +215,34 @@ export function createUserBindingsSnapshot(document, revision = 0) {
 
 export function normalizeUserBindingsSnapshot(value) {
   if (!isRecord(value)) throw new TypeError('user binding snapshot must be an object')
+  if (value.version === 4) {
+    assertOwnFields(value, new Set(['version', 'payload']), 'compressed binding snapshot')
+    if (typeof value.payload !== 'string' || value.payload.length > 524288) throw new TypeError('invalid binding payload')
+    const compressed = Buffer.from(value.payload, 'base64')
+    const { buffer, engine } = inflateRawSync(compressed, { maxOutputLength: 524288, info: true })
+    if (compressed.toString('base64') !== value.payload || engine.bytesWritten !== compressed.length) {
+      throw new TypeError('invalid compressed binding snapshot')
+    }
+    const decoded = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer))
+    if (decoded?.version !== 3) throw new TypeError('invalid compressed binding version')
+    return normalizeUserBindingsSnapshot(decoded)
+  }
+  if (value.version === 3) {
+    assertOwnFields(value, SNAPSHOT_FIELDS, 'compact user binding snapshot')
+    if (!Array.isArray(value.entries) || value.entries.length > MAX_ENTRIES
+      || !supportedUserBindingTransform(value.transform)) throw new TypeError('invalid compact user binding snapshot')
+    const entries = value.entries.map(entry => {
+      if (!isRecord(entry)) throw new TypeError('invalid compact user binding entry')
+      assertOwnFields(entry, new Set([...ENTRY_FIELDS, 'fingerprint', 'proof']), 'compact user binding entry')
+      const { proof, fingerprint, ...input } = entry
+      const normalized = normalizeUserBindingEntry(input, { transform: value.transform })
+      if (normalized.fingerprint !== fingerprint || entryFingerprint(normalized) !== proof) {
+        throw new TypeError('user binding snapshot entry does not match its source')
+      }
+      return normalized
+    })
+    return normalizeUserBindingsSnapshot({ ...value, version: 2, entries })
+  }
   const legacy = value.version === 1
   assertOwnFields(value, legacy ? LEGACY_SNAPSHOT_FIELDS : SNAPSHOT_FIELDS, 'user binding snapshot')
   if ((!legacy && value.version !== USER_BINDINGS_SNAPSHOT_VERSION)
@@ -281,6 +310,9 @@ export function userBindingsConfiguredContext(snapshot, { entryLabel = 'Binding'
     return [
       `${entryLabel}: ${entry.name}`,
       instructions,
+      entry.durability === 'volatile'
+        ? 'Activation makes the segment volatile even before first use. Durable saves require a clean segment without this binding.'
+        : '',
       includeDeclaration ? `\`\`\`ts\n${entry.declaration}\n\`\`\`` : '',
     ].filter(Boolean).join('\n\n')
   }).join('\n\n')
@@ -344,7 +376,21 @@ export function storedUserBindingsDocument(document) {
 /** Merge the exact request snapshot into private tool-result metadata. */
 export function withUserBindingsSnapshot(meta, snapshot) {
   const base = isRecord(meta) ? { ...meta } : meta === undefined ? {} : { value: meta }
-  base[USER_BINDINGS_META_KEY] = normalizeUserBindingsSnapshot(snapshot)
+  const normalized = normalizeUserBindingsSnapshot(snapshot)
+  base[USER_BINDINGS_META_KEY] = normalized.version === 2 && normalized.entries.some(entry => entry.declaration.length > 512 || entry.source.length > 2048)
+    ? { ...normalized, version: 3, entries: normalized.entries.map(entry => {
+      const { declaration, bindings, durability, volatileReason, ...input } = entry
+      return { ...input, proof: entryFingerprint(entry) }
+    }) }
+    : normalized
+  const compact = base[USER_BINDINGS_META_KEY]
+  if (compact.version === 3) {
+    const bytes = Buffer.from(JSON.stringify(compact))
+    if (bytes.length >= 4096 && bytes.length <= 524288) {
+      const payload = deflateRawSync(bytes, { level: 1 }).toString('base64')
+      if (payload.length + 64 < bytes.length) base[USER_BINDINGS_META_KEY] = { version: 4, payload }
+    }
+  }
   return base
 }
 

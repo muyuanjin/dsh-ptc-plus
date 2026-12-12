@@ -335,6 +335,7 @@ test('session capability controls still list the capability catalogue when the s
   // state this test forbids, and the server row is not a capability.
   assert.ok(catalog.rows.length > 0)
   assert.ok(catalog.rows.some(row => row.kind === 'capability'))
+  assert.ok(['closed', 'on-demand', 'host', 'full'].includes(catalog.rows.find(row => row.id === 'tools.probe').lastSelection))
   assert.deepEqual(catalog.rows.map(row => row.id).sort(),
     ['mcp.docs', 'mcpServers.docs', 'skills.review', 'tools.probe'])
   assert.deepEqual(catalog.rows.map(row => row.kind).sort(), ['capability', 'capability', 'capability', 'server'])

@@ -7,8 +7,9 @@ import { withGeneratedNameAllocator } from './compiler-generated-names.js'
 const traverse = traverseModule.default ?? traverseModule
 
 /** Select intrinsic interfaces at owned source value and invocation boundaries. */
-export function rewriteNativeCalls(tree, environment, { origin, skip, operations, originalCallees, allocate }) {
+export function rewriteNativeCalls(tree, environment, { origin, skip, operations, originalCallees, allocate, privateFrame }) {
   const { internal } = operations
+  const temporaries = new Set()
   let memberReceiver
   let programScope
   const helper = (name, args) => {
@@ -56,7 +57,7 @@ export function rewriteNativeCalls(tree, environment, { origin, skip, operations
       if (t.isSuper(callee.object)) return prepared('prepareInvocation', [callee, t.thisExpression(), ...options])
       if (memberReceiver === undefined) {
         memberReceiver = t.identifier(allocate('member_receiver'))
-        programScope.push({ id: memberReceiver })
+        programScope.push({ id: memberReceiver, kind: privateFrame ? 'let' : 'var' })
         internal.add(memberReceiver.name)
       }
       // Argument evaluation saves the receiver before key/getter reentrancy can
@@ -75,7 +76,11 @@ export function rewriteNativeCalls(tree, environment, { origin, skip, operations
     enter(path) { if (skipOwned(path)) path.skip() },
     'OptionalCallExpression|OptionalMemberExpression'(path) {
       const assumptions = { pureGetters: false, noDocumentAll: false }
-      withGeneratedNameAllocator(path.scope, allocate, () => {
+      withGeneratedNameAllocator(path.scope, purpose => {
+        const name = allocate(purpose)
+        temporaries.add(name)
+        return name
+      }, () => {
         if (path.isOptionalMemberExpression() && path.parentPath.isTaggedTemplateExpression()) {
           const target = origin(path.parent)
           transformOptionalChain(path, assumptions, path, undefinedValue(), callee => helper('prepareTagInvocation', [prepare(callee, target)]))
@@ -149,5 +154,13 @@ export function rewriteNativeCalls(tree, environment, { origin, skip, operations
       path.node.expression = helper('prepareTagInvocation', [prepare(path.node.expression, origin(path.node))])
       path.skip()
     } },
+  })
+  if (!privateFrame || !temporaries.size) return
+  // Babel hoists scratch declarations into the enclosing analysis frame.
+  traverse(tree, {
+    VariableDeclaration(path) {
+      if (path.node.kind === 'var' && path.node.declarations.every(item =>
+        t.isIdentifier(item.id) && temporaries.has(item.id.name))) path.node.kind = 'let'
+    },
   })
 }

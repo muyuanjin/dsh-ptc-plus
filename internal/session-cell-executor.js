@@ -470,9 +470,12 @@ export class SessionCellExecutor {
     const { bindingPolicy, rewritesEnabled, moduleSemantics, languageSemantics, moduleTransform } = executionPolicies(config, replayRecord)
     const executionCwd = replayRecord === undefined ? request.cwd ?? kernel.cwd
       : replayRecord.executionCwd ?? kernel.cwd
+    const historicalSurface = replayRecord !== undefined && replayRecord.cellSurface === undefined
+    if (replayRecord === undefined && request.journal !== undefined) request.journal.cellSurface = 'inspect-v1'
     const moduleDirectory = executionCwd ?? process.cwd()
     const moduleFilename = resolve(moduleDirectory, 'repl')
     const prepareCell = program => prepareProgram(program, {
+      historicalSurface,
       rewriteDescriptions: rewriteDescriptions(resolvePromptTextConfig(config)),
       knownBindings: catalog.knownBindings,
       bindingPolicy,
@@ -686,6 +689,7 @@ export class SessionCellExecutor {
             languageSemantics,
             moduleTransform,
             cwd: executionCwd,
+            historicalSurface,
             rootRuntimeName: prepared.rootRuntimeName,
             rootBindings: prepared.rootBindings,
             importBindingNamespaces: new Map([...catalog.importBindings].map(([name, binding]) => [name, binding.namespace])),

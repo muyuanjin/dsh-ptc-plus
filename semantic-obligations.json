@@ -9,7 +9,8 @@
     "amaro@1.1.11",
     "protected-module-v1+amaro@1.1.11",
     "stateful-module-v1+amaro@1.1.11",
-    "stateful-module-v2+amaro@1.1.11"
+    "stateful-module-v2+amaro@1.1.11",
+    "stateful-module-v3+amaro@1.1.11"
   ],
   "obligations": [
     {
@@ -239,7 +240,10 @@
       "contract": "docs/runtime-reference.md",
       "observables": [
         "realm identity",
+        "recorded inspect-v1 cell surface or historical absence across cold replay (test/kernel-worker-settlement.test.js)",
+        "per-cell inspect output order and non-enumerable compiler scratch storage (test/kernel-worker-settlement.test.js)",
         "descriptor behavior",
+        "partial volatile recovery names missing bindings while retaining transferable values (test/plugin-volatile-restore.test.js)",
         "volatile checkpoint rejection preserves live state and reports recorded cause without unconditional restore",
         "generic execution help follows committed state without inferring initializer provenance",
         "settlement ordering",
@@ -912,6 +916,10 @@
       "contract": "docs/adr/0023-global-user-bindings.md",
       "observables": [
         "activation ownership",
+        "last recorded capability plan displayed separately from the session override (test/capability-environment.test.js, test/client-runtime.spec.js)",
+        "versioned strict assertion imports and default parameter inference, bounded compressed snapshot recovery (test/user-bindings.test.js)",
+        "session-local precedence and volatile activation warnings (test/binding-workflow.test.js, test/user-bindings.test.js)",
+        "compact binding snapshot reconstruction and proof rejection (test/user-bindings.test.js)",
         "shadow policy",
         "canonical versus preview values",
         "feature gates",

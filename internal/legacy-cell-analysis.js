@@ -236,10 +236,10 @@ export class LegacyPreflightError extends Error {
   }
 }
 
-function staticModuleClassification(moduleLoads) {
+function staticModuleClassification(moduleLoads, historicalAssertions) {
   const reasons = new Map()
   for (const load of moduleLoads) {
-    const classification = classifyModuleSource(load.source)
+    const classification = classifyModuleSource(load.source, historicalAssertions)
     if (classification.status === 'forbidden') {
       throw new LegacyPreflightError(
         `cell import of ${load.source} is forbidden because it exposes kernel control`,
@@ -255,7 +255,7 @@ function staticModuleClassification(moduleLoads) {
 }
 
 /** Conservatively classify a cell before giving it non-journalable capability. */
-export function classifyDurability(code, knownBindings = new Set()) {
+export function classifyDurability(code, knownBindings = new Set(), historicalAssertions = false) {
   const { body } = parseExecutableCell(code)
   const declared = topLevelBindings(body.body)
   const rootBindings = new Set([...knownBindings, ...declared])
@@ -268,7 +268,7 @@ export function classifyDurability(code, knownBindings = new Set()) {
       addReason(DYNAMIC_MODULE_REASON)
       return
     }
-    const classification = classifyModuleSource(source.value)
+    const classification = classifyModuleSource(source.value, historicalAssertions)
     if (classification.status === 'forbidden') {
       throw new LegacyPreflightError(`cell import of ${source.value} is forbidden because it exposes kernel control`, source)
     }
@@ -502,10 +502,10 @@ function preparedDeclarations(moduleRewrite, parsed, program, bindingPolicy) {
   ]
 }
 
-function classifyPrepared({ code, sourceMap }, program, knownBindings, moduleRewrite, staticModuleReasons) {
+function classifyPrepared({ code, sourceMap }, program, knownBindings, moduleRewrite, staticModuleReasons, historicalAssertions) {
   let classification
   try {
-    classification = classifyDurability(code, knownBindings)
+    classification = classifyDurability(code, knownBindings, historicalAssertions)
   } catch (error) {
     if (error instanceof LegacyPreflightError && error.span !== undefined) {
       error.span = mapSourceSpan(error.span, code, program, sourceMap)
@@ -540,7 +540,7 @@ export function prepareLegacyProgram(program, options = {}) {
   const moduleRewrite = rewriteModuleImportsExports(
     program, rewritesEnabled, importBindings, importNamespaces, unavailableGeneratedNames, moduleSemantics,
   )
-  const staticModuleReasons = staticModuleClassification(moduleRewrite.moduleLoads)
+  const staticModuleReasons = staticModuleClassification(moduleRewrite.moduleLoads, options.historicalAssertions)
   const parsed = parseMappedCell(moduleRewrite, program)
   const { code } = parsed
   const { sourceMap, commitSignal } = moduleRewrite
@@ -584,7 +584,7 @@ export function prepareLegacyProgram(program, options = {}) {
   // Generated control helpers are not ambient inputs from the user's program.
   const classification = classifyPrepared(
     { code: executableCode, sourceMap: executableSourceMap },
-    program, knownBindings, moduleRewrite, staticModuleReasons,
+    program, knownBindings, moduleRewrite, staticModuleReasons, options.historicalAssertions,
   )
   let lowered = { code, sourceMap }
   if (collisions.length === 0) {

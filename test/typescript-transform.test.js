@@ -10,7 +10,7 @@ test('records the exact installed compiler generation', async () => {
   // vendored compiler-amaro.cjs bundle is built from this devDependency.
   assert.equal(LEGACY_USER_BINDING_TRANSFORM, `amaro@${manifest.devDependencies.amaro}`)
   assert.equal(PREVIOUS_USER_BINDING_TRANSFORM, `stateful-module-v1+${LEGACY_USER_BINDING_TRANSFORM}`)
-  assert.equal(USER_BINDING_TRANSFORM, `stateful-module-v2+${LEGACY_USER_BINDING_TRANSFORM}`)
+  assert.equal(USER_BINDING_TRANSFORM, `stateful-module-v3+${LEGACY_USER_BINDING_TRANSFORM}`)
   assert.equal(PROTECTED_MODULE_TRANSFORM, `protected-module-v1+${LEGACY_USER_BINDING_TRANSFORM}`)
   assert.match(manifest.devDependencies.amaro, /^\d+\.\d+\.\d+$/)
 })

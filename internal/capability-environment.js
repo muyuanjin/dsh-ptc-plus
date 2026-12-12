@@ -2367,6 +2367,18 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       const configuration = capabilityConfiguration(currentConfig)
       const rows = capabilityRows(supply.capabilities, supply.presentation, configuration,
         capabilitySelectionOf(events, sessionId), capabilityProofOf(events))
+      const recorded = named && recordedPlan(events, sessionId)
+      if (recorded) {
+        let snapshot
+        try { snapshot = sourcePlan(recorded, sessionId, events) }
+        catch { /* A damaged plan cannot describe the last selection. */ }
+        if (snapshot?.plan.enabled) {
+          const selections = new Map(snapshot.plan.entries.map(entry => [entry.id, entry.selection]))
+          for (const row of rows) {
+            if (row.kind === 'capability' && selections.has(row.id)) row.lastSelection = selections.get(row.id)
+          }
+        }
+      }
       const bindingsEnabled = currentConfig.userBindingsEnabled === true
       if (bindingsEnabled && named) rows.push(...await bindingRows(events))
       signal?.throwIfAborted()

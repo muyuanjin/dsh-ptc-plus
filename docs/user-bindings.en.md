@@ -12,7 +12,7 @@ Global bindings and the sparkle shortcut default to on; a new installation needs
 2. Inspect the draft's source, interface, and model prompt in the panel above the composer.
 3. Choose **Save and enable**. Subsequent `run_code` calls load the binding; initialization failures appear in execution results.
 
-During authoring, the Agent starts with a small in-memory check of the core behavior, then adds normal, edge, and failure assertions with `node:assert/strict`. Bulk tests report totals and a few representative failures instead of printing every successful case into the context. Tests must not modify external files or services. File and network helpers use in-memory substitutes to verify argument forwarding and error propagation; the answer identifies integration behavior that remains untested. Submission delivers a draft for your review. You decide whether to save and enable it.
+The agent can check a candidate module with in-memory examples. Tests must leave external files and services unchanged. Substitutes can verify argument forwarding and error handling without exercising real file or network operations. You review, save and enable the submitted draft.
 
 To revise a saved binding, use `/binding edit <id> <requirement>`. Its storage `id`, shown in the workbench, may differ from its call name. You can also select the Agent editing action from the binding list.
 

@@ -201,6 +201,7 @@ function rewriteRootReferences(code, sourceMap, runtime, candidateNames, candida
 }
 
 export function compileStatefulRoot(program, {
+  historicalSurface,
   sourceMap = identitySourceMap(program.length), knownBindings = new Set(), reservedBindings = new Set(),
   originalSource = program,
   unavailableNames = [], languageSemantics = 'stateful-v1',
@@ -581,7 +582,7 @@ export function compileStatefulRoot(program, {
     originalSource)
   rewritten = adaptRootModuleImports(rewritten, runtime)
   rewritten = { ...rewritten, ...adaptDynamicCell(rewritten.code, rewritten.sourceMap, {
-    rootRuntime: runtime, bindings: dynamicBindings, privateBindings, internalBindings, parserPlugins: CELL_PARSER_PLUGINS, originalSource,
+    historicalSurface, rootRuntime: runtime, bindings: dynamicBindings, privateBindings, internalBindings, parserPlugins: CELL_PARSER_PLUGINS, originalSource,
   }) }
   rootBindings.dynamicOrigins = [...dynamicOrigins, ...rewritten.dynamicOrigins.map(origin => origin.target)]
   rootBindings.candidates = [...new Map([...rootCandidates, ...rewritten.implicitDeclarations.map(declaration => [declaration.target, declaration.name])])]

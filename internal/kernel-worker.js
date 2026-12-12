@@ -4,7 +4,7 @@ import { createRequire, registerHooks } from 'node:module'
 import { managedModuleImport, managedRequire, readModuleImport, statefulModuleLink } from './stateful-module-runtime.js'
 import { staticModuleLinkReference } from './compiler-module-links.js'
 import { compileStatefulModule, createUserModuleCompilationHooks } from './stateful-module-compiler.js'
-import { USER_BINDING_TRANSFORM, LEGACY_USER_BINDING_TRANSFORM } from './module-transform-contract.js'
+import { usesProgramBindings, LEGACY_USER_BINDING_TRANSFORM } from './module-transform-contract.js'
 import { isAbsolute, resolve } from 'node:path'
 import repl from 'node:repl'
 import { PassThrough, Writable } from 'node:stream'
@@ -174,7 +174,7 @@ const statefulRoots = createStatefulRootRuntime({
     ? mapGet(installedGlobalOriginals, name).descriptor !== undefined : hasProperty(context, name),
   // Request namespaces stay on globalThis; source declarations own separate
   // logical storage. Provider overlays retain their existing write-through.
-  hasOverlay: name => setHas(installedGlobals, name) && mapGet(dynamicNamespaces, name)?.shadowable !== true,
+  hasOverlay: name => !(name === 'inspect' && !mapHas(dynamicNamespaces, name)) && setHas(installedGlobals, name) && mapGet(dynamicNamespaces, name)?.shadowable !== true,
   publish(name) {
     // Logical lexical identities do not redefine the global object's properties.
     if (mapHas(userBindingSources, name)) recordUserBindingAssignment(name)
@@ -337,6 +337,11 @@ const consoleView = new Console({
 })
 defineWorkerRealmProperty(WORKER_REALM_MUTATION.STABLE, 'console',
   context, 'console', { configurable: true, value: consoleView })
+
+const inspectValue = consoleView.log.bind(consoleView)
+function inspectValues(...values) {
+  for (let index = 0; index < values.length; index += 1) inspectValue(values[index])
+}
 
 function captureWrite(chunk, ...rest) {
   const current = logScope.getStore()
@@ -742,7 +747,6 @@ function installBindings(message) {
   mapClear(installedGlobalOriginals)
   mapClear(dynamicNamespaces)
   let namespaceError
-
   for (let namespaceIndex = 0; namespaceIndex < message.namespaces.length; namespaceIndex += 1) {
     const namespace = message.namespaces[namespaceIndex]
     const descriptor = namespace.errorClass
@@ -798,6 +802,18 @@ function installBindings(message) {
     }
   }
   return namespaceError
+}
+
+function installInspectFallback(message) {
+  if (!message.historicalSurface && !Object.hasOwn(context, 'inspect') && !setHas(installedGlobals, 'inspect')
+    && !someArray(message.userBindings?.entries ?? [], entry => entry.scope === 'namespace'
+      ? entry.name === 'inspect' : someArray(entry.symbols, name => name === 'inspect'))) {
+    mapSet(installedGlobalOriginals, 'inspect', capturedGlobalDescriptor('inspect'))
+    defineWorkerRealmProperty(WORKER_REALM_MUTATION.PROGRAM, undefined, context, 'inspect', {
+      configurable: true, writable: true, value: inspectValues,
+    })
+    setAdd(installedGlobals, 'inspect')
+  }
 }
 
 function capturedGlobalDescriptor(name) {
@@ -1022,7 +1038,7 @@ async function activatePerNameUserBindings(snapshot, shadowedNames, cwd, reusePo
         mapSet(userBindingSources, name, { state: 'provider', entryId: entry.id })
       }
       mapSet(userBindingEntries, entry.id, { entry, transform: snapshot.transform, moduleUrl: evaluated.moduleUrl, names, descriptors })
-      if (snapshot.transform !== USER_BINDING_TRANSFORM) retainedLegacyUserBindingRuntime = true
+      if (!usesProgramBindings(snapshot.transform)) retainedLegacyUserBindingRuntime = true
       appendArray(activated, entry.id)
     } catch (error) {
       activation.failed = true
@@ -1098,7 +1114,7 @@ async function evaluateUserBinding(entry, cwd, transform) {
   }
   const prepared = compileStatefulModule(entry.source, {
     transform,
-    programBindings: transform === USER_BINDING_TRANSFORM,
+    programBindings: usesProgramBindings(transform),
   })
   const url = `data:text/javascript,${encodeURIComponent(prepared.code)}#ptc-plus-${entry.fingerprint}-${++nextUserBindingModuleId}`
   mapSet(userBindingModuleParents, url, pathToFileURL(resolve(cwd, 'bindings.json')).href)
@@ -1241,7 +1257,7 @@ async function activateUserBindings(snapshot, shadowedNames, cwd, reusePolicy, i
         names,
         descriptors: mapFromArray(names, name => [name, Object.getOwnPropertyDescriptor(context, name)]),
       })
-      if (snapshot.transform !== USER_BINDING_TRANSFORM) retainedLegacyUserBindingRuntime = true
+      if (!usesProgramBindings(snapshot.transform)) retainedLegacyUserBindingRuntime = true
       appendArray(activated, entry.id)
     } catch (error) {
       activation.failed = true
@@ -1605,6 +1621,7 @@ async function runCell(message) {
         )
         if (userBindings.error !== undefined) throw userBindings.error
         if (namespaceError !== undefined) throw namespaceError
+        installInspectFallback(message)
         for (let failureIndex = 0; failureIndex < userBindings.failures.length; failureIndex += 1) {
           const failure = userBindings.failures[failureIndex]
           appendText(execution, `Global binding ${jsonStringify(failure.id)} was not activated: ${failure.error}`)

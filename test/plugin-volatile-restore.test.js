@@ -55,6 +55,26 @@ test('a volatile cell whose values cannot be recorded is named in the contractio
   assert.match(String(read.logs.join('\n')), /readClock/u)
 })
 
+test('partial recovery keeps the number and names the missing closure once', async t => {
+  const writer = new SessionRuntime()
+  const reader = new SessionRuntime()
+  t.after(() => writer.dispose())
+  t.after(() => reader.dispose())
+  const session = orderedSurfaceSession('volatile-partial')
+  await runRecordedCell(writer, session, 'partial-write', {
+    program: 'const kept = 42; const readClock = () => Date.now()', bindings: [],
+  })
+  const read = await runRecordedCell(reader, session, 'partial-read', {
+    program: 'return [kept, typeof readClock]', bindings: [],
+  })
+  assert.deepEqual(read.value, [42, 'undefined'])
+  assert.match(read.logs.join('\n'), /dropped 1 binding\(s\) \(readClock\)/)
+  assert.doesNotMatch(read.logs.join('\n'), /PTC-R004/)
+  const next = await runRecordedCell(reader, session, 'partial-next', { program: 'return kept', bindings: [] })
+  assert.equal(next.value, 42)
+  assert.doesNotMatch(next.logs.join('\n'), /readClock/)
+})
+
 test('a transferable value whose wire passes the binding cap is reported by name', async t => {
   // The codec can transfer this array, but the settlement keeps at most 64 KiB of
   // wire per binding. Reporting the name is what lets recovery name the binding it

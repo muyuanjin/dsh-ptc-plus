@@ -603,6 +603,7 @@ export function createUserBindingsOwner(ctx, options = {}) {
     }
     let active
     try {
+      const usedIds = command.kind === 'new' ? (await store.list()).entries.map(entry => entry.id) : []
       const current = command.kind === 'edit'
         ? storedEntry((await store.entry(command.id)).entry)
         : undefined
@@ -699,7 +700,7 @@ export function createUserBindingsOwner(ctx, options = {}) {
         signal.addEventListener('abort', abort, { once: true })
         if (signal.aborted) abort()
       }
-      agent.steer(taskMessage(`${bindingAuthoringInstructions(active.requestId, bindingsCwd)}\n\n${authoringTask(command, current)}`))
+      agent.steer(taskMessage(`${bindingAuthoringInstructions(active.requestId, bindingsCwd, usedIds)}\n\n${authoringTask(command, current)}`))
       return { kind: 'success' }
     } catch (error) {
       if (pendingAuthoring.get(sessionId) === attempt) pendingAuthoring.delete(sessionId)

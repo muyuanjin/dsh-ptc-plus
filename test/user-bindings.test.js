@@ -78,6 +78,54 @@ test('binding names are exact identifiers across entries, exports and snapshots'
   }
 })
 
+test('strict assertions and literal defaults use the recorded binding analysis', () => {
+  const input = entry({ source: "import assert from 'node:assert/strict'; export function ok(x: unknown, label = 'value') { assert.ok(x, label) }" })
+  const current = normalizeUserBindingEntry(input)
+  assert.equal(current.durability, 'durable')
+  assert.match(current.declaration, /label\?: string/)
+  for (const transform of ['stateful-module-v2+amaro@1.1.11', PREVIOUS_USER_BINDING_TRANSFORM, LEGACY_USER_BINDING_TRANSFORM]) {
+    const old = normalizeUserBindingEntry(input, { transform })
+    assert.equal(old.durability, 'volatile')
+    assert.match(old.declaration, /label\?: unknown/)
+  }
+})
+
+test('long binding sources round-trip independently and reject trailing bytes', () => {
+  const source = 'export const answer = 42' + ' '.repeat(6000)
+  const snapshot = createUserBindingsSnapshot({ entries: [entry({ source })] })
+  const meta = withUserBindingsSnapshot({}, snapshot)
+  const stored = meta[USER_BINDINGS_META_KEY]
+  assert.equal(stored.version, 4)
+  assert.deepEqual(userBindingsSnapshotFromMeta(meta), snapshot)
+  stored.payload = Buffer.concat([Buffer.from(stored.payload, 'base64'), Buffer.of(0)]).toString('base64')
+  assert.throws(() => userBindingsSnapshotFromMeta(meta))
+})
+
+test('configured volatile bindings warn before activation and honor hidden presentation', () => {
+  const source = "import fs from 'node:fs'; export function read() { return fs.existsSync('.') }"
+  const item = entry({ source, symbols: ['read'] })
+  const context = modelContext => userBindingsConfiguredContext(createUserBindingsSnapshot({
+    entries: [{ ...item, modelContext }],
+  }))
+  assert.match(context(undefined).text, /volatile even before first use/)
+  assert.equal(context({ enabled: false }), undefined)
+})
+
+test('large binding declarations are reconstructed and verified from compact result metadata', () => {
+  const source = Array.from({ length: 32 }, (_, i) => `export function helper${i}(): number { return ${i} }`).join('\n')
+  const snapshot = createUserBindingsSnapshot({ entries: [entry({ source, symbols: undefined })] })
+  const metadata = withUserBindingsSnapshot({}, snapshot)
+  const stored = metadata[USER_BINDINGS_META_KEY]
+  assert.equal(stored.version, 3)
+  assert.ok(JSON.stringify(stored).length < JSON.stringify(snapshot).length)
+  assert.deepEqual(userBindingsSnapshotFromMeta(JSON.parse(JSON.stringify(metadata))), snapshot)
+  for (const change of [{ source: source + ' ' }, { proof: '' }, { declaration: 'fake' }]) {
+    const bad = structuredClone(metadata)
+    Object.assign(bad[USER_BINDINGS_META_KEY].entries[0], change)
+    assert.throws(() => userBindingsSnapshotFromMeta(bad))
+  }
+})
+
 test('source-derived binding metadata accepts updates without publishing compiler names', () => {
   const source = `export const value: number = 1; export const value: number = 2;
     export function read(input: number) { const input = input + 1; const local = 1; const local = 2; return input + local }`
@@ -184,7 +232,7 @@ test('derives bounded namespace and top-level declarations from named value expo
   assert.deepEqual(namespace.symbols, ['add', 'later', 'Counter', 'truth'])
   assert.match(namespace.declaration, /Add two values/)
   assert.match(namespace.declaration, /add\(left: number, right: number\): number/)
-  assert.match(namespace.declaration, /later\(value\?: unknown\): Promise<unknown>/)
+  assert.match(namespace.declaration, /later\(value\?: number\): Promise<unknown>/)
   assert.match(namespace.declaration, /new\(value: number\): \{ value: number; increment\(by: number\): number \}/)
   assert.doesNotMatch(namespace.declaration, /hidden|return left|this\.value/)
   assert.equal(namespace.bindings[0].name, 'helpers')

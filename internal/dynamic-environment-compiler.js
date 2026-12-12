@@ -90,7 +90,7 @@ function compileStaticRegions(source, cell, parserOptions) {
       },
     })
     rewriteNativeCalls(input.tree, environment, {
-      operations, allocate,
+      operations, allocate: cell.allocateScratch ?? allocate, privateFrame: !cell.historicalSurface && !cell.module,
       originalCallees,
       origin: node => ({ target: node.loc === undefined ? undefined : cell.evalOrigin?.(absoluteNode(node)), callee: invocations.get(node) }),
       skip: operations.declaration,
@@ -767,7 +767,7 @@ export function compileDynamicEnvironmentSource(source, { strict = false, allowN
   operations.generated(tree)
   for (const name of hiddenBindings) operations.internal.add(name)
   rewriteNativeCalls(tree, incoming, {
-    operations, allocate,
+    operations, allocate: cell?.allocateScratch ?? allocate, privateFrame: cell !== undefined && !cell.historicalSurface && !cell.module,
     origin: callOrigin,
     skip: path => nativePlaceholders.has(path.node) || t.isFunction(path.node) && generated.has(path.node)
       || internalDeclaration(path),

@@ -382,7 +382,7 @@ function normalizeUserBindingsFingerprint(value) {
 // contract, such as executionCwd, stays strict; only the value-carrying fields added by the recording work are trimmed, so
 // a record written by a newer build and relabelled by a migration fixture still folds
 // with its historical meaning.
-const NEWER_JOURNAL_FIELDS = Object.freeze(['values', 'unrecordedBindings'])
+const NEWER_JOURNAL_FIELDS = Object.freeze(['values', 'unrecordedBindings', 'cellSurface'])
 function withoutNewerJournalFields(value) {
   const trimmed = { ...value }
   for (const field of NEWER_JOURNAL_FIELDS) delete trimmed[field]
@@ -523,6 +523,9 @@ export function normalizeJournal(value, options = {}) {
   assertOwnFields(migrated, JOURNAL_FIELDS, 'dsh-ptc-plus journal')
   const languageSemantics = normalizeLanguageSemantics(migrated.languageSemantics)
   const moduleTransform = normalizeModuleTransform(migrated.moduleTransform, languageSemantics)
+  if (Object.hasOwn(migrated, 'cellSurface') && migrated.cellSurface !== 'inspect-v1') {
+    throw new Error('invalid dsh-ptc-plus journal cell surface')
+  }
   const executionCwd = normalizeExecutionCwd(migrated.executionCwd)
   const bindingPolicy = normalizeBindingPolicy(migrated.bindingPolicy)
   const rewritePolicy = normalizeRewritePolicy(migrated.rewritePolicy)
@@ -558,6 +561,7 @@ export function normalizeJournal(value, options = {}) {
     languageSemantics,
     moduleTransform,
     executionCwd,
+    ...(migrated.cellSurface === undefined ? {} : { cellSurface: migrated.cellSurface }),
     bindingPolicy,
     rewritePolicy,
     moduleSemantics,

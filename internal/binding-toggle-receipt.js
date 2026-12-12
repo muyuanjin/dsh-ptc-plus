@@ -1,6 +1,7 @@
 import { isPtcMessageSource, PTC_MESSAGE_SOURCE_KIND } from './message-sources.js'
 
-const PREFIX = 'Global binding configuration saved. This does not prove model catalog delivery or worker initialization:\n'
+const PREFIX = 'Global binding setting saved:\n'
+const LEGACY_PREFIX = 'Global binding configuration saved. This does not prove model catalog delivery or worker initialization:\n'
 
 export function bindingToggleMessage(entry, revision) {
   const receipt = { schema: 'ptc-binding-toggle/v1', id: entry.id, name: entry.name, enabled: entry.enabled, revision }
@@ -20,5 +21,5 @@ export function readBindingToggle(message) {
   const receipt = message?.source?.receipt
   return isPtcMessageSource(message?.source) && message.source.form === 'binding-toggle' && valid(receipt)
     && message.content?.length === 1 && message.content[0]?.type === 'text'
-    && message.content[0].text === PREFIX + JSON.stringify(receipt) ? receipt : undefined
+    && [PREFIX, LEGACY_PREFIX].some(prefix => message.content[0].text === prefix + JSON.stringify(receipt)) ? receipt : undefined
 }

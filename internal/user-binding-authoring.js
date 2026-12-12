@@ -42,18 +42,18 @@ export const BINDING_AUTHORING_SDK = `
 declare namespace code { function submitBindingDraft(args: { requestId: string; entry: { id: string; name: string; scope: "namespace" | "top-level"; symbols?: string[]; purpose: string; source: string; modelContext?: { includeDeclaration?: boolean; instructions?: string } } }): Promise<{ accepted: true; id: string; requestId: string }> }
 \`\`\``
 
-export function bindingAuthoringInstructions(requestId, cwd) {
+export function bindingAuthoringInstructions(requestId, cwd, usedIds = []) {
   return `Create exactly one Global User Binding candidate for the user's requirement.
 
-Develop and check the helper in small run_code cells before submission. Start with a small executable check of the core behavior, then extend it using in-memory inputs and assertions for normal cases, edge cases and failures. Use node:assert/strict for comparisons. Keep the candidate and reusable test inputs in REPL variables; correct them from observed results and recheck changed behavior. For bulk tests, print totals and a few representative failures, keeping successful cases out of the output.
+The cell supports TypeScript. For isolated checks of source held as data, code.run supports TypeScript modules. A session declaration shadows a configured binding of the same name. Use a private module alias when checking the candidate in this session.
 
-Tests must not write or delete files, change external services, or call effectful tools. For filesystem or network helpers, use in-memory substitutes and check argument forwarding and error propagation. Check imports and initializers before executing them; review unknown effects without running them. A substitute verifies only the behavior its assertions cover; real integration remains untested.
+Use in-memory inputs and assertions. Tests must not write or delete files, change external services, or call effectful tools. Check imports and initializers before executing them and review unknown effects without running them. A substitute verifies only the behavior its assertions cover.
 
-Review the final source, selected exports, types and usage prompt against the requirement and tested implementation. Keep test scaffolding out of the submitted module. In the answer, briefly report verified behavior and remaining limits; distinguish test-harness errors from helper errors and cite only behavior supported by the checks.
+The binding may keep live objects such as Error instances. A result intended for direct return from run_code must use supported PTC values, including its failure cases. A formatted string or a plain object with name and message can represent an error.
 
-Submit from run_code with code.submitBindingDraft({ requestId: ${JSON.stringify(requestId)}, entry }). One valid submission completes this request; correct validation errors and retry only rejected submissions. The receipt confirms a disabled draft awaiting the user's save decision. Saving and enabling belong to the user.
+Submit from run_code with code.submitBindingDraft({ requestId: ${JSON.stringify(requestId)}, entry }). One valid submission completes this request; correct validation errors and retry only rejected submissions. The receipt confirms submission. Saving and enabling are separate user actions.
 
-Candidate contract:
+Candidate contract:${usedIds.length === 0 ? '' : `\nChoose a fresh ID. Already allocated IDs: ${JSON.stringify(usedIds)}`}
 ${Object.entries(BINDING_SUBMISSION.parameters.properties.entry.properties).map(([name, field]) => `- ${name}: ${field.description ?? field.enum.join(' | ')}`).join('\n')}
 
 Use namespace scope for a compact API: name "textHelpers" with export "trim" is called as textHelpers.trim(...). Top-level scope exposes selected exports directly. Supply complete TypeScript module source with useful types and API comments; the interface is generated from it. Do not supply entry.enabled or entry.declaration. Include modelContext.includeDeclaration and modelContext.instructions; leave instructions empty when the interface is sufficient, otherwise add only usage information missing from it. On edit, preserve the entry ID and existing prompt preferences unless the requirement changes them.

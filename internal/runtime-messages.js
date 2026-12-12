@@ -12,6 +12,8 @@ export const PTC_DELIVERY_CONTEXT = 'tools:ptc-plus-message-delivery'
 export const PTC_BINDING_CATALOG = 'tools:ptc-plus-user-binding-defaults'
 export const PTC_STATE_NAMES = Object.freeze([
   'tools:ptc-plus-rewrite-info',
+  // Recognize historical local-name notices when reading existing sessions.
+  'tools:ptc-plus-binding-sources',
   'tools:ptc-plus-cordis-recovery',
   'tools:ptc-plus-user-binding-defaults',
   // Historical active declarations remain readable so a new snapshot can withdraw them.

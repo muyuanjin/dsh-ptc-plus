@@ -918,13 +918,14 @@ test('recovery snapshots never resend or withdraw a retained API catalog', () =>
     return messages.map(readRuntimeMessage)
   }
   assert.deepEqual(deliver([catalog]).map(message => message.form), ['catalog'])
-  for (const name of ['tools:ptc-plus-cordis-recovery', 'tools:ptc-plus-rewrite-info']) {
+  const sections = ['tools:ptc-plus-cordis-recovery', 'tools:ptc-plus-rewrite-info', 'tools:ptc-plus-binding-sources']
+  for (const name of sections) {
     assert.deepEqual(deliver([catalog, { name, text: 'Inspect the uncertain state.' }]), [
       { form: 'snapshot', sections: [{ name, text: 'Inspect the uncertain state.' }] },
     ])
     assert.deepEqual(deliver([catalog]), [{ form: 'snapshot', sections: [] }])
   }
-  const config = { allowed: [catalog, ...PTC_STATE_NAMES.slice(0, 2).map(name => ({ name }))]
+  const config = { allowed: [catalog, ...sections.map(name => ({ name }))]
     .map(({ name }) => ({ name, maxChars: 1000 })) }
   assert.deepEqual(auditRuntimeContexts(sessionEvents(session), config).failures, [])
   assert.deepEqual(deliver([]), [{ form: 'catalog', sections: [] }])

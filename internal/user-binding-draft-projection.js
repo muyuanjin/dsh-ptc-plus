@@ -16,7 +16,8 @@ const STATE_FIELDS = new Set([
 ])
 const VIEW_FIELDS = new Set(['phase', 'capability', 'commandId'])
 const PHASES = new Set(['idle', 'pending', 'ready', 'failed'])
-const ACTION_PREFIX = 'Global User Binding action (persistence does not imply session activation):\n'
+const ACTION_PREFIX = 'Global User Binding action:\n'
+const LEGACY_ACTION_PREFIX = 'Global User Binding action (persistence does not imply session activation):\n'
 
 function normalizeCandidate(value) {
   if (!isRecord(value) || typeof value.requestId !== 'string' || value.requestId.length === 0
@@ -63,9 +64,10 @@ export function readBindingAction(message) {
     || message.content?.length !== 1 || message.content[0]?.type !== 'text') return undefined
   try {
     const text = message.content[0].text
-    if (typeof text !== 'string' || !text.startsWith(ACTION_PREFIX)) return undefined
-    const action = normalizeAction(JSON.parse(text.slice(ACTION_PREFIX.length)))
-    return text === ACTION_PREFIX + JSON.stringify(action) ? action : undefined
+    const prefix = [ACTION_PREFIX, LEGACY_ACTION_PREFIX].find(value => typeof text === 'string' && text.startsWith(value))
+    if (!prefix) return undefined
+    const action = normalizeAction(JSON.parse(text.slice(prefix.length)))
+    return text === prefix + JSON.stringify(action) ? action : undefined
   } catch {
     return undefined
   }

@@ -116,3 +116,11 @@ The Agent's handoff API cannot persist, execute, enable, remove or import stored
 Users can maintain typed helpers once and reuse them across sessions while models receive compact callable declarations and ordinary REPL values. Storage, prompt projection, execution, and replay share one source-derived identity, so recovery fails closed instead of substituting current external state. Session-local experimentation remains cheap and cannot silently overwrite the global default.
 
 The cost is an opt-in management surface, a bounded configured declaration/context addition when entries are enabled, source evaluation at activation and replay, revision conflicts that require explicit reload, and user console execution whose external effects cannot be undone. The REPL view and Settings modal share full editing, code execution, import and removal; the input-dock review provides explicit draft save choices and does not expose Agent authority or unrelated entry management.
+
+## Compact result metadata
+
+Result metadata may encode a version 2 snapshot as version 3 when an entry declaration exceeds 512 UTF-16 code units. This writing threshold avoids changing small records. Each entry retains its source, configuration and fingerprint, replacing derived declarations, bindings and durability fields with a SHA-256 digest of the normalized full entry. Readers derive those fields with the recorded transform, verify the entry and digest, and apply all version 2 snapshot checks. A mismatch invalidates recovery evidence. No other log record is needed. Versions 1 and 2 retain their validation rules. The saved bindings document is unchanged.
+
+Version 3 of the stateful module transform retains version 2 program binding support. It treats `node:assert/strict` as durable and infers primitive types for unannotated literal parameter defaults. Historical binding snapshots select their recorded analysis before proof verification.
+
+Source lengths over 2048 UTF-16 units also qualify for compact metadata. Version 4 wraps a version 3 JSON snapshot in a base64 raw DEFLATE payload when this saves space. Writers consider 4096 to 524288 UTF-8 bytes. Readers bound the payload and decoded size to 524288 characters and bytes respectively, reject trailing bytes and validate the decoded snapshot independently.

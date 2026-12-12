@@ -48,14 +48,14 @@ test('binding authoring develops, compares and checks exact candidate source in 
   await host.begin('new Trim outer whitespace while preserving interior spaces. Test empty and whitespace-only input.', [
     options => {
       const task = options.messages.findLast(message => message.source?.form === 'instructions').content[0].text
-      assert.match(task, /small run_code cells before submission/)
+      assert.match(task, /private module alias/)
+      assert.match(task, /receipt confirms submission/)
+      assert.match(task, /supported PTC values/)
+      assert.doesNotMatch(task, /Report submission briefly|Do not probe project dependencies|await assert.rejects/)
       assert.match(task, /in-memory inputs and assertions/)
       assert.match(task, /must not write or delete files/)
       assert.match(task, /review unknown effects without running/)
-      assert.match(task, /node:assert\/strict/)
-      assert.match(task, /print totals and a few representative failures/)
       assert.match(task, /substitute verifies only the behavior its assertions cover/)
-      assert.match(task, /final source, selected exports, types and usage prompt/)
       assert.match(task, /leave instructions empty when the interface is sufficient/)
       assert.doesNotMatch(task, /Do not persist, enable, execute|Only the user can save, enable or run|chain.of.thought|think step by step|repl\.state|recovery snapshot/)
       return 'const samples = ["  a  b  ", "", "   "]; const trial = (s: string) => s.replace(/\\s+/g, " ").trim(); return samples.map(trial)'
@@ -138,6 +138,8 @@ test('successful activation does not repeat configured prompts or interfaces in 
   await host.run('return fileTools.next()')
   assert.equal(snapshots().length, 1)
   await host.run('const fileTools = { next: () => 99 }; return fileTools.next()')
+  assert.ok(!host.events().some(event => event.type === 'user/message'
+    && event.data.content.some(part => part.text?.includes('take precedence over configured bindings: fileTools'))))
   assert.equal(snapshots().length, 1)
   await host.restart()
   await host.run('return 0')

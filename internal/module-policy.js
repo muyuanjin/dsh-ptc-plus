@@ -1,5 +1,6 @@
 export const DURABLE_IMPORTS = new Set([
   'node:assert',
+  'node:assert/strict',
   'node:buffer',
   'node:querystring',
   'node:string_decoder',
@@ -20,11 +21,11 @@ export const FORBIDDEN_IMPORTS = new Set([
 
 export const DYNAMIC_MODULE_REASON = Object.freeze({ kind: 'dynamic-module-resolution' })
 
-export function classifyModuleSource(source) {
+export function classifyModuleSource(source, historicalAssertions = false) {
   if (FORBIDDEN_IMPORTS.has(source)) {
     return Object.freeze({ status: 'forbidden', source })
   }
-  if (DURABLE_IMPORTS.has(source)) return Object.freeze({ status: 'durable', source })
+  if (DURABLE_IMPORTS.has(source) && !(historicalAssertions && source === 'node:assert/strict')) return Object.freeze({ status: 'durable', source })
   return Object.freeze({
     status: 'volatile',
     source,

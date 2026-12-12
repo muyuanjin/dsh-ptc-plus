@@ -755,14 +755,9 @@ const failedNames = [...new Set(this.restoredFromRecord
       const supersededNames = this.supersededEndedBindings === undefined
         ? [] : [...new Set(this.supersededEndedBindings)]
       const alreadyReported = this.recoveryEventCount > 0
-      // A complete restore is invisible to the model. Every recorded binding was
-      // installed, nothing was dropped or ended, and the next cell behaves exactly
-      // as it would have without the recovery, so a notice would only report plugin
-      // mechanics: in the audited session one such line cost two reasoning blocks of
-      // source-code investigation and changed no decision. The names stay tracked so
-      // that a later disappearance can still be named; only the announcement goes.
+      // A missing name has its own diagnostic. It does not make an
+      // otherwise successful recorded-value installation worth announcing.
       const completeRestore = failedNames.length === 0
-        && droppedNames.length === 0
         && endedNames.length === 0
         && supersededNames.length === 0
       if (restoredCount > 0 && completeRestore) {
@@ -780,10 +775,8 @@ const failedNames = [...new Set(this.restoredFromRecord
           alreadyReported,
         ))
       }
-      /* c8 ignore start -- needs a proven name the replay never visits; no case records one */
       if (droppedNames.length > 0) {
         this.recoveryNotices.push(recoveryDiagnostic(droppedNames, droppedNames.length))
-      /* c8 ignore stop */
       } else if (restoredCount === 0 && skipped > 0) {
         this.recoveryNotices.push(recoveryDiagnostic([], skipped))
       }
@@ -1005,8 +998,14 @@ const failedNames = [...new Set(this.restoredFromRecord
       .filter(name => !installed.has(name) && !supersededEnded.has(name))
     this.supersededEndedBindings = [...supersededEnded]
     this.supersessions = this.history.supersessions ?? []
-    this.missingBindings = (this.history.provenBindings ?? [])
-      .filter(name => !installed.has(name) && !endedBindings.has(name) && !supersededEnded.has(name))
+    // A partially recorded cell stays on the path instead of entering the
+    // discarded suffix. Its other names still need a recovery notice.
+    const alreadyDropped = new Set(droppedBindingNames(this.history))
+    const partial = path.flatMap(node => node.restoredFromRecord
+      ? node.journal.unrecordedBindings ?? [] : [])
+    this.missingBindings = [...(this.history.provenBindings ?? []), ...partial]
+      .filter(name => !installed.has(name) && !endedBindings.has(name)
+        && !supersededEnded.has(name) && !alreadyDropped.has(name))
   }
 
   completeJournal(journal, status, result, volatileReason, diagnostics = [], completion = undefined, values = undefined) {

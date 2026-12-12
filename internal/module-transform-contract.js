@@ -1,16 +1,21 @@
 export const LEGACY_USER_BINDING_TRANSFORM = 'amaro@1.1.11'
 export const PREVIOUS_USER_BINDING_TRANSFORM = 'stateful-module-v1+amaro@1.1.11'
-export const USER_BINDING_TRANSFORM = 'stateful-module-v2+amaro@1.1.11'
+export const PRIOR_BINDING_ANALYSIS = 'stateful-module-v2+amaro@1.1.11'
+export const USER_BINDING_TRANSFORM = 'stateful-module-v3+amaro@1.1.11'
+export function usesProgramBindings(transform) {
+  return transform === USER_BINDING_TRANSFORM || transform === PRIOR_BINDING_ANALYSIS
+}
 export const PROTECTED_MODULE_TRANSFORM = 'protected-module-v1+amaro@1.1.11'
 export const MODULE_TRANSFORMS = new Set([
   LEGACY_USER_BINDING_TRANSFORM,
   PREVIOUS_USER_BINDING_TRANSFORM,
+  PRIOR_BINDING_ANALYSIS,
   USER_BINDING_TRANSFORM,
   PROTECTED_MODULE_TRANSFORM,
 ])
 
 export function isStatefulUserBindingTransform(transform) {
-  return transform === USER_BINDING_TRANSFORM || transform === PREVIOUS_USER_BINDING_TRANSFORM
+  return usesProgramBindings(transform) || transform === PREVIOUS_USER_BINDING_TRANSFORM
 }
 
 export function moduleTransformForLanguage(languageSemantics) {

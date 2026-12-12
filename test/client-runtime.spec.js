@@ -2050,10 +2050,10 @@ test('capability command catalog states the saved rule and this session\'s recor
   const headers = () => [...card.querySelectorAll('th')].map(cell => cell.textContent)
   expect(headers()).toEqual(['Capability', 'Global settings', 'Temporary override'])
   const expected = [
-    ['Disclosure: both·full·turn1', 'None'],
-    ['Layer above', 'Availability: Off · Disclosure: model·share·no-reread'],
-    ['Off', 'model·listing·turn1'],
-    ['Disclosure: model·share·no-reread', 'None'],
+    ['Disclosure: Full description', 'None'],
+    ['Layer above', 'Availability: Off · Disclosure: Adaptive'],
+    ['Off', 'On demand'],
+    ['Disclosure: Adaptive', 'None'],
     ['Layer above', 'Availability: Layer above'],
     ['Layer above', 'Disclosure: Layer above'],
     ['Layer above', 'Availability: Layer above · Disclosure: Layer above'],
@@ -2067,10 +2067,10 @@ test('capability command catalog states the saved rule and this session\'s recor
   setLocale('zh'); await runtime.flush()
   expect(headers()).toEqual(['能力', '全局设置', '临时覆盖'])
   expect(rows()).toEqual([
-    ['说明方式: 人机·全文·首轮', '无覆盖'],
-    ['由上一层', '可用性: 关闭 · 说明方式: 仅模型·分配·不重读'],
-    ['关闭', '仅模型·目录·首轮'],
-    ['说明方式: 仅模型·分配·不重读', '无覆盖'],
+    ['说明方式: 完整说明', '无覆盖'],
+    ['由上一层', '可用性: 关闭 · 说明方式: 自动分配'],
+    ['关闭', '按需加载'],
+    ['说明方式: 自动分配', '无覆盖'],
     ['由上一层', '可用性: 由上一层'],
     ['由上一层', '说明方式: 由上一层'],
     ['由上一层', '可用性: 由上一层 · 说明方式: 由上一层'],
@@ -2109,9 +2109,9 @@ test('capability command catalog restates each row\'s own dimensions in the pane
   const card = view.getByRole('region', { name: 'Session capabilities' })
   const rows = () => within(card).getAllByRole('row', { hidden: true }).slice(1)
     .map(row => within(row).getAllByRole('cell', { hidden: true }).slice(1).map(cell => cell.textContent))
-  expect(rows()).toEqual([['Automatic · both·full·turn1', 'Inherit · both·full·turn1'], ['Off', 'Inherit']])
+  expect(rows()).toEqual([['Automatic · Full description', 'Inherit · Full description'], ['Off', 'Inherit']])
   setLocale('zh'); await runtime.flush()
-  expect(rows()).toEqual([['自动 · 人机·全文·首轮', '继承 · 人机·全文·首轮'], ['关闭', '继承']])
+  expect(rows()).toEqual([['自动 · 完整说明', '继承 · 完整说明'], ['关闭', '继承']])
   const disclosure = card.querySelector('.ptcPlusCapabilityReceiptSource')
   disclosure.open = true; fireEvent(disclosure, new Event('toggle')); await runtime.flush()
   expect(card.querySelector('pre').textContent).toBe(text)
@@ -2317,7 +2317,7 @@ test('the session capability panel states the seven contract columns and the rec
   expect(saved.textContent).toBe('Off')
   expect(saved.querySelector('button, [role="combobox"], input, select')).toBeNull()
   expect(row('tools.probe').querySelector('.ptcPlusSessionCapabilitySavedDisclosure').textContent)
-    .toBe('model·listing·turn1')
+    .toBe('On demand')
   // Each dimension owns the cell the header names, and its control names the address it
   // writes instead of relying on the column beside it.
   const availability = row('tools.probe').querySelector('.ptcPlusSessionCapabilityAvailability')
@@ -2327,10 +2327,10 @@ test('the session capability panel states the seven contract columns and the rec
   expect([...disclosure.querySelectorAll('[role="combobox"]')].map(control => control.getAttribute('aria-label')))
     .toEqual(['This session · disclosure: tools.probe'])
   expect(availability.textContent).toContain('On')
-  expect(disclosure.textContent).toContain('both·full·turn1')
+  expect(disclosure.textContent).toContain('Full description')
   // The receipt names the record and what it states there.
   expect(row('tools.probe').querySelector('.ptcPlusSessionCapabilityReceipt').textContent)
-    .toBe("This session's record · availability enabled · disclosure full")
+    .toBe("This session · On · Disclosure · Full description")
   // A server row decides availability only, so its disclosure cells state where that
   // decision lives instead of a denial or another row's answer.
   const server = row('mcpServers.docs')
@@ -2342,7 +2342,7 @@ test('the session capability panel states the seven contract columns and the rec
   // A row this session recorded nothing for states that address's own unwritten receipt.
   expect(row('skills.review').querySelector('.ptcPlusSessionCapabilityAvailability').textContent).toContain('Inherit')
   expect(row('skills.review').querySelector('.ptcPlusSessionCapabilityReceipt').textContent)
-    .toBe("This session's record · Not written")
+    .toBe("This session · No override")
   // The session column's state is a visual fact before it is a word: the row states the word its
   // own record holds, the availability cell states it too, and a mark draws it. A row this session
   // enabled, one it closed and one it left inherited are three different pictures, not one word.
@@ -2357,13 +2357,13 @@ test('the session capability panel states the seven contract columns and the rec
   expect(row('skills.dormant').querySelector('.ptcPlusSessionCapabilityAvailability').textContent)
     .toContain('Inherit')
   expect(row('skills.dormant').querySelector('.ptcPlusSessionCapabilityReceipt').textContent)
-    .toBe("This session's record · Not written")
+    .toBe("This session · No override")
   // A member whose server this session closed: the record above it answers the dimension, so the
   // receipt names that layer while the row itself still states `inherit`. No cell claims the
   // member is enabled on the strength of a saved entry a higher rule overrides.
   expect(stateOf('tools.docs_search')).toBe('inherit')
   expect(row('tools.docs_search').querySelector('.ptcPlusSessionCapabilityReceipt').textContent)
-    .toBe("This session's record · via mcpServers.docs · availability closed")
+    .toBe("This session · via mcpServers.docs · Off")
   for (const id of ['tools.probe', 'skills.review', 'mcpServers.docs', 'skills.dormant', 'tools.docs_search']) {
     const cell = row(id).querySelector('.ptcPlusSessionCapabilityAvailability')
     const mark = cell.querySelector('.ptcPlusSessionStateMark')
@@ -2444,11 +2444,11 @@ test('a capability row records its availability and disclosure through the capab
   expect(view.getByRole('combobox', { name: 'This session · on: tools.probe' }).textContent).toContain('Off')
   // The footer keeps the command's own receipt, verbatim.
   expect(view.baseElement.textContent).toContain('recorded availability closed')
-  await chooseCapabilityOption(view, 'This session · disclosure: tools.probe', 'both·full·turn1')
+  await chooseCapabilityOption(view, 'This session · disclosure: tools.probe', 'Full description')
   expect(commands.run.mock.calls.map(([, line]) => line)).toEqual([
     'set session tools.probe availability closed', 'set session tools.probe disclosure full'])
   expect(view.getByRole('combobox', { name: 'This session · disclosure: tools.probe' }).textContent)
-    .toContain('both·full·turn1')
+    .toContain('Full description')
   expect(view.baseElement.textContent).toContain('recorded disclosure full')
 })
 
@@ -2489,7 +2489,7 @@ test('binding rows record their adoption through the `/binding` command, includi
   // address's own word instead of the one a service row owns.
   expect(alphaRow.querySelector('.ptcPlusSessionCapabilityDisclosure').textContent).toBe('Inherit')
   expect(alphaRow.querySelector('.ptcPlusSessionCapabilitySaved').textContent).toBe('On')
-  expect(alphaRow.querySelector('.ptcPlusSessionCapabilitySavedDisclosure').textContent).toBe('both·full·turn1')
+  expect(alphaRow.querySelector('.ptcPlusSessionCapabilitySavedDisclosure').textContent).toBe('Full description')
   expect(toggle('alpha').getAttribute('aria-label')).toBe('This session · on: alpha')
   expect(toggle('alpha').textContent).toBe('Use')
   expect(toggle('beta').textContent).toBe('Do not use')
@@ -2508,9 +2508,9 @@ test('binding rows record their adoption through the `/binding` command, includi
     expect(cell.querySelector('.ptcPlusSessionStateMark').getAttribute('data-state')).toBe(cell.getAttribute('data-state'))
   }
   expect(group.querySelector('[data-binding-id="alpha"] .ptcPlusSessionCapabilityReceipt').textContent)
-    .toBe('Binding adoption record · Not written')
+    .toBe('Session binding · No override')
   expect(group.querySelector('[data-binding-id="beta"] .ptcPlusSessionCapabilityReceipt').textContent)
-    .toBe('Binding adoption record · Do not use')
+    .toBe('Session binding · Do not use')
   fireEvent.click(toggle('alpha')); await act(async () => {})
   expect(bindingRun.mock.calls[0].slice(0, 2)).toEqual(['client-session', 'skip alpha'])
   expect(toggle('alpha').textContent).toBe('Do not use')
@@ -5442,7 +5442,7 @@ test('the first catalog read gates creation and the new draft saves against the 
     entry: { id: 'fresh', name: 'freshTools', source: 'export const value = 7' } })
   // The confirmed baseline made the first save succeed; no reload was needed.
   expect(rpcCalls.filter(call => call.endpoint === 'reload')).toHaveLength(0)
-  expect(workbench().textContent).toContain('Entry saved; it takes effect from the next run_code request.')
+  expect(workbench().textContent).toContain('Entry saved.')
   expect(workbench().querySelector('.ptcPlusBindingName').textContent).toBe('freshTools')
 })
 
@@ -5496,7 +5496,7 @@ test('a failed first catalog read keeps creation unavailable until a retry confi
   const saves = rpcCalls.filter(call => call.endpoint === 'save')
   expect(saves).toHaveLength(1)
   expect(saves[0].payload).toMatchObject({ intent: 'create', originalId: null, expectedRevision: 3 })
-  expect(workbench().textContent).toContain('Entry saved; it takes effect from the next run_code request.')
+  expect(workbench().textContent).toContain('Entry saved.')
 })
 
 test('a background catalog refresh keeps an edited draft baseline and surfaces the real conflict', async () => {
@@ -7490,7 +7490,7 @@ test('composed capability settings independently edit availability disclosure al
   // dimensions read automatic and the control writes the object's own rule.
   const savedDisclosure = () => view.getByRole('combobox', { name: 'Saved · disclosure: tools.probe' })
   expect(savedDisclosure().textContent).toContain('Automatic')
-  await chooseCapabilityOption(view, 'Saved · disclosure: tools.probe', 'both·full·turn1')
+  await chooseCapabilityOption(view, 'Saved · disclosure: tools.probe', 'Full description')
   rerender(); await act(async () => {})
   await chooseCapabilityOption(view, 'Saved · on: tools.probe', 'Off')
   rerender(); await act(async () => {})
@@ -7906,8 +7906,8 @@ test.each(['zh', 'en'])('prompt setting navigation summarizes every disclosure a
     const summary = key => view.getByRole('tab', { name: copy[`capabilities.context.${key}`], exact: true })
       .querySelector('.ptcPlusContextSummary').textContent
     for (const [disclosure, expected] of Object.entries(locale === 'zh'
-      ? { host: '默认：人机·原文·首轮', full: '默认：人机·全文·首轮', 'on-demand': '默认：仅模型·目录·首轮', adaptive: '默认：仅模型·分配·不重读 · 常用集' }
-      : { host: 'Default: both·source·turn1', full: 'Default: both·full·turn1', 'on-demand': 'Default: model·listing·turn1', adaptive: 'Default: model·share·no-reread · Common set' })) {
+      ? { host: '默认：宿主原文', full: '默认：完整说明', 'on-demand': '默认：按需加载', adaptive: '默认：自动分配 · 常用集' }
+      : { host: 'Default: Host text', full: 'Default: Full description', 'on-demand': 'Default: On demand', adaptive: 'Default: Adaptive · Common set' })) {
       await chooseCapabilityOption(view, copy['capabilities.defaultDisclosure'], copy[`capabilities.word.${disclosure}`])
       rerender(); await act(async () => {})
       expect(summary('description')).toBe(expected)
@@ -8532,17 +8532,13 @@ test('the page declares one word table and the retired names are gone from both 
       expect(SETTINGS_COPY[locale][key]).toBeUndefined()
     }
   }
-  // Every disclosure value answers the question its two columns ask — who reads it, and
-  // from which moment — so the header holds for each of them.
-  const readers = { zh: /人机|仅模型/, en: /both|model/ }
-  const moments = { zh: /首轮|不重读/, en: /turn1|no-reread/ }
-  for (const value of CAPABILITY_DISCLOSURES) {
-    for (const locale of ['zh', 'en']) {
-      const word = SETTINGS_COPY[locale][`capabilities.word.${value}`]
-      expect(typeof word).toBe('string')
-      expect(word).toMatch(readers[locale])
-      expect(word).toMatch(moments[locale])
-    }
+  const labels = {
+    'zh-CN': ['宿主原文', '完整说明', '按需加载', '自动分配'],
+    en: ['Host text', 'Full description', 'On demand', 'Adaptive'],
+  }
+  for (const locale of Object.keys(SETTINGS_COPY)) {
+    expect(['host', 'full', 'on-demand', 'adaptive'].map(value =>
+      SETTINGS_COPY[locale][`capabilities.word.${value}`])).toEqual(labels[locale.startsWith('zh') ? 'zh-CN' : 'en'])
   }
 })
 
@@ -8556,7 +8552,7 @@ test('a record that wrote automatic states that word in both columns and still a
   const run = vi.fn(async () => ({ text: 'record replaced' }))
   const { view, commands } = await sessionControlsFixture({ read: async () => sessionCatalog(rows), run })
   const cell = id => view.baseElement.querySelector(`[data-capability-id="${id}"] .ptcPlusSessionCapabilityReceipt`)
-  expect(cell('tools.probe').textContent).toBe("This session's record · availability automatic · disclosure on-demand")
+  expect(cell('tools.probe').textContent).toBe("This session · Automatic · Disclosure · On demand")
   expect(view.getByRole('combobox', { name: 'This session · on: tools.probe' }).textContent).toContain('Automatic')
   // The cell shows the recorded word, so a different word is a real write rather than a
   // replacement of a value no record holds.
@@ -8578,7 +8574,7 @@ test('a record written by the server layer names that layer in the receipt and k
   const { view } = await sessionControlsFixture({ read: async () => sessionCatalog(rows) })
   const row = view.baseElement.querySelector('[data-capability-id="tools.mcp__docs__search"]')
   expect(row.querySelector('.ptcPlusSessionCapabilityReceipt').textContent)
-    .toBe("This session's record · via mcpServers.docs · availability closed")
+    .toBe("This session · via mcpServers.docs · Off")
   expect(within(row).getByRole('combobox', { name: 'This session · on: tools.mcp__docs__search' })).not.toBeNull()
   expect(within(row).getByRole('combobox', { name: 'This session · disclosure: tools.mcp__docs__search' })).not.toBeNull()
   expect(row.querySelector('.ptcPlusSessionCapabilityAvailability').textContent).toContain('Inherit')
@@ -8589,7 +8585,7 @@ test('a server row states every word its rule holds and delegates disclosure in 
   // dimension command and an imported profile can all write it — and that word answers the members
   // that wrote none of their own (a member's own word is higher, §8.1b). The cells state where that
   // decision lives (`各成员自定`), while the receipt states what the record holds: a receipt that
-  // said `未写下` for a rule that wrote only a disclosure word would deny a word this same read
+  // said `未单独设置` for a rule that wrote only a disclosure word would deny a word this same read
   // carries. Members' receipts name the layer with its word.
   const rows = [capabilityRow('mcpServers.docs', { kind: 'server', name: 'docs',
       session: { availability: 'closed', disclosure: 'inherit' },
@@ -8602,13 +8598,13 @@ test('a server row states every word its rule holds and delegates disclosure in 
       record: { layers: { availability: 'mcpServers.docs', disclosure: 'mcpServers.docs' } } })]
   const { view } = await sessionControlsFixture({ read: async () => sessionCatalog(rows) })
   const receipt = id => view.baseElement.querySelector(`[data-capability-id="${id}"] .ptcPlusSessionCapabilityReceipt`).textContent
-  expect(receipt('mcpServers.docs')).toBe("This session's record · availability closed · disclosure full")
+  expect(receipt('mcpServers.docs')).toBe("This session · Off · Disclosure · Full description")
   // The disclosure-only rule is the state the receipt must not call unwritten.
-  expect(receipt('mcpServers.other')).toBe("This session's record · disclosure on-demand")
+  expect(receipt('mcpServers.other')).toBe("This session · Disclosure · On demand")
   expect(view.baseElement.querySelector('[data-capability-id="mcpServers.docs"] .ptcPlusSessionCapabilityDisclosure').textContent)
     .toContain('Per member')
   expect(receipt('tools.mcp__docs__search'))
-    .toBe("This session's record · via mcpServers.docs · availability closed · disclosure full")
+    .toBe("This session · via mcpServers.docs · Off · Disclosure · Full description")
 })
 
 test('the settings entrance batch writes the saved policy and issues no session command', async () => {
@@ -8853,6 +8849,16 @@ test('the inheritance-rules window starts from the record own layers when the do
     const written = JSON.parse(snapshot.value.capabilityPolicy)
     expect(written.defaults).toEqual({ availability: 'closed', disclosure: 'host' })
   } finally { view.unmount() }
+})
+
+test('a recorded plan is labelled separately from the saved rule and session override', async () => {
+  const rows = [{ ...capabilityRow('tools.probe', {
+    saved: { availability: 'closed', disclosure: 'automatic' },
+  }), lastSelection: 'on-demand' }]
+  const { view } = await sessionControlsFixture({ read: async () => sessionCatalog(rows) })
+  const receipt = view.getByRole('dialog', { name: 'Manage session capabilities' }).querySelector('.ptcPlusSessionCapabilityReceipt')
+  expect(receipt.textContent).toBe('Last plan · On demand')
+  expect(receipt.title).toContain('No override')
 })
 
 test('a read-only settings entrance disables the saved controls and withdraws none of them', async () => {

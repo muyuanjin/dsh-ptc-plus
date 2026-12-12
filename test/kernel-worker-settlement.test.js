@@ -1607,6 +1607,73 @@ export const conflictName = 3`,
   assert.equal(decodeValue(next.value), 99)
 })
 
+test('cold replay preserves the recorded inspect surface even with identical completion', async t => {
+  for (const historical of [true, false]) {
+    const session = orderedSurfaceSession('inspect-replay-' + historical)
+    const config = { bindingUpdates: 'stateful', durableReplay: true }
+    const writer = new SessionRuntime(config)
+    t.after(() => writer.dispose())
+    const { journal } = await recordUserBindingCell(writer, session, 'const previous = typeof inspect; return 0')
+    assert.equal(journal.cellSurface, 'inspect-v1')
+    assert.throws(() => normalizeJournal({ ...journal, cellSurface: 'unknown' }), /cell surface/)
+    if (historical) {
+      const { cellSurface, ...legacy } = journal
+      session.events.at(-1).data.meta[JOURNAL_KEY] = legacy
+    }
+    const reader = new SessionRuntime(config)
+    t.after(() => reader.dispose())
+    const { result } = await recordUserBindingCell(reader, session, 'return [previous, typeof inspect]')
+    assert.deepEqual(result.value, [historical ? 'undefined' : 'function', 'function'])
+  }
+})
+
+test('repeated compiled cells keep inspect usable and scratch names private', async t => {
+  const session = orderedSurfaceSession('inspect-temporaries')
+  const runtime = new SessionRuntime({ bindingUpdates: 'stateful' })
+  t.after(() => runtime.dispose())
+  for (let i = 0; i < 2; i++) {
+    const { result } = await recordUserBindingCell(runtime, session, `
+      const row = { value: 42 }
+      inspect(row?.value, Object.keys(row))
+      return Object.keys(globalThis).filter(key => key.startsWith('__dsh_ptc_'))`)
+    assert.equal(result.error, undefined)
+    assert.deepEqual(result.logs, ['42', "[ 'value' ]"])
+    assert.deepEqual(result.value, [])
+  }
+  const { result } = await recordUserBindingCell(runtime, session, 'const inspect = () => 19; return inspect()')
+  assert.equal(result.value, 19)
+})
+
+test('inspect retains the selected user binding across cells', async t => {
+  const worker = await bindingWorker(t)
+  const snapshot = createUserBindingsSnapshot({ entries: [{
+    id: 'own-inspect', name: 'ownInspect', enabled: true, scope: 'top-level',
+    purpose: 'Custom output', source: 'export function inspect() { return 17 }',
+  }] })
+  for (let index = 0; index < 2; index++) {
+    const result = await worker.run('return inspect()', snapshot)
+    assert.equal(result.error, undefined)
+    assert.equal(decodeValue(result.value), 17)
+  }
+  const fallback = await worker.run("inspect('restored')")
+  assert.equal(fallback.error, undefined)
+  assert.deepEqual(fallback.logs, ['restored'])
+})
+
+test('inspect emits selected values in order without exposing compiler scratch names', async t => {
+  const worker = await bindingWorker(t)
+  const first = await worker.run(`
+    const sample = { value: 42 }
+    inspect('hello %s', sample?.value, 5n)
+    return Object.keys(globalThis).filter(key => key.startsWith('__dsh_ptc_'))`)
+  assert.equal(first.error, undefined)
+  assert.deepEqual(first.logs, ['hello %s', '42', '5n'])
+  assert.deepEqual(decodeValue(first.value), [])
+  const next = await worker.run("inspect('next'); return Object.values(sample)?.[0]")
+  assert.deepEqual(next.logs, ['next'])
+  assert.equal(decodeValue(next.value), 42)
+})
+
 test('native console methods preserve their semantics in budgeted cell logs', async t => {
   const worker = await bindingWorker(t)
   const methods = ['log', 'info', 'debug', 'warn', 'error', 'dir', 'time', 'timeEnd', 'timeLog',

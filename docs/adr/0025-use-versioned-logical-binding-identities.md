@@ -117,3 +117,7 @@ Namespace reflection, `then` exports, cycles, re-export chains and builtin updat
 ## Consequences
 
 The dialect deliberately changes declaration and const-update behavior; it is not a claim of complete ECMAScript equivalence. AST-derived source mappings, candidate state, runtime publication facts and versioned history are maintained together. New syntax must enter the shared owners rather than acquire entry-specific exceptions. Tests discriminate values, closures, effects, scope lifetime and replay behavior, including failures with void completions. DSH tool names, arguments, approval, sandboxing, canonical values and model-visible state boundaries remain unchanged.
+
+## Cell surface during recovery
+
+Newly executed cells record `cellSurface: "inspect-v1"` in journal 11. This selects the budgeted inspect fallback and private compiler temporaries. Earlier cells without this field retain their former ambient surface and native scratch declaration behavior. Unknown values invalidate recovery evidence. A matching return value cannot establish that a saved observation of the global environment was identical.

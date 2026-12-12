@@ -264,10 +264,10 @@ function lowerCellImportMeta(result, importMeta, originalSource) {
 }
 
 
-function staticModuleClassification(moduleLoads) {
+function staticModuleClassification(moduleLoads, historicalAssertions) {
   const reasons = new Map()
   for (const load of moduleLoads) {
-    const classification = classifyModuleSource(load.source)
+    const classification = classifyModuleSource(load.source, historicalAssertions)
     if (classification.status === 'forbidden') {
       throw new PreflightError(
         `cell import of ${load.source} is forbidden because it exposes kernel control`,
@@ -284,7 +284,7 @@ function staticModuleClassification(moduleLoads) {
 
 /** Conservatively classify a cell before giving it non-journalable capability. */
 export function classifyDurability(code, knownBindings = new Set(), {
-  sourceType = 'script', internalModules = new Set(), sourceMap = undefined, originalSource = undefined,
+  sourceType = 'script', historicalAssertions = false, internalModules = new Set(), sourceMap = undefined, originalSource = undefined,
 } = {}) {
   let body
   let moduleLoads = []
@@ -324,13 +324,13 @@ export function classifyDurability(code, knownBindings = new Set(), {
   })
   const reasons = new Map()
   const addReason = reason => reasons.set(renderDurabilityReason(reason), reason)
-  for (const reason of staticModuleClassification(moduleLoads)) addReason(reason)
+  for (const reason of staticModuleClassification(moduleLoads, historicalAssertions)) addReason(reason)
   const classifyModule = (source, form) => {
     if (source?.type !== 'Literal' || typeof source.value !== 'string') {
       addReason(DYNAMIC_MODULE_REASON)
       return
     }
-    const classification = classifyModuleSource(source.value)
+    const classification = classifyModuleSource(source.value, historicalAssertions)
     if (classification.status === 'forbidden') {
       const span = sourceMap === undefined || originalSource === undefined ? declarationSpan(source)
         : mapSourceSpan(declarationSpan(source), code, originalSource, sourceMap)

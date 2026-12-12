@@ -1589,6 +1589,8 @@ export function createCapabilitySurfaceView(React, { commands, bindingCommands, 
       // can carry (§8.3): that word answers the members that wrote none at runtime, and a receipt
       // that said `未写下` while the record held it would deny what this same read carries. Its
       // disclosure cell still states the delegation, because the decision is made for the members.
+      const describe = (dimension, value) => dimension === 'availability' ? word(value)
+        : t('capabilities.dimension.disclosure') + ' · ' + word(value)
       const statedDimensions = DIMENSIONS
       const layerWord = (layer, dimension) => rows
         .find(candidate => candidate.id === layer)?.record?.[dimension]
@@ -1602,10 +1604,10 @@ export function createCapabilitySurfaceView(React, { commands, bindingCommands, 
         // that does not carry the layer's row states the layer alone instead of inventing a word.
         if (layer === null) continue
         const stated = layerWord(layer, dimension)
-        byLayer.set(layer, [...(byLayer.get(layer) ?? []), ...(stated === undefined ? [] : [`${dimension} ${stated}`])])
+        byLayer.set(layer, [...(byLayer.get(layer) ?? []), ...(stated === undefined ? [] : [describe(dimension, stated)])])
       }
       const parts = [
-        ...(own.length === 0 ? [] : [own.map(dimension => `${dimension} ${recordWord(row, dimension)}`).join(' · ')]),
+        ...(own.length === 0 ? [] : [own.map(dimension => describe(dimension, recordWord(row, dimension))).join(' · ')]),
         ...[...byLayer].map(([layer, stated]) => stated.length === 0
           ? t('capabilities.receipt.layer', { layer })
           : `${t('capabilities.receipt.layer', { layer })} · ${stated.join(' · ')}`),
@@ -1726,6 +1728,9 @@ export function createCapabilitySurfaceView(React, { commands, bindingCommands, 
             ? current.filter(id => id !== row.id) : [...current, row.id]) }),
         h('div', { className: 'ptcPlusCapabilityIdentityText' }, identityName(row), identityId(row)))
     const cellsOf = row => {
+      const receipt = receiptOf(row)
+      const plan = ['closed', 'on-demand', 'full', 'host'].includes(row.lastSelection)
+        ? t('capabilities.lastPlan', { state: word(row.lastSelection) }) : undefined
       const cells = {
         object: identityCell(row),
         type: h('span', { className: 'ptcPlusCapabilityBadge', 'data-kind': badgeOf(row) }, t(`capabilities.type.${badgeOf(row)}`)),
@@ -1734,7 +1739,7 @@ export function createCapabilitySurfaceView(React, { commands, bindingCommands, 
         savedDisclosure: savedDisclosureCell(row),
         sessionEnabled: sessionAvailabilityCell(row),
         sessionDisclosure: sessionDisclosureCell(row),
-        receipt: h('span', { className: 'ptcPlusSessionCapabilityReceipt', title: receiptOf(row) }, receiptOf(row)),
+        receipt: h('span', { className: 'ptcPlusSessionCapabilityReceipt', title: plan ? plan + '\n' + receipt : receipt }, plan ?? receipt),
       }
       return cells
     }

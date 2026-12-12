@@ -27,7 +27,7 @@ export const LANES = Object.freeze({
     // separately so the appended appendix cannot hide inside a host anchor.
     hostAnchors: Object.freeze(['tools:sdk', 'tools:sdk#capability-appendix']),
     hashes: Object.freeze({
-      'tools:ptc-plus-repl': 'f7e2f3a8e066188dc83dc9e7d3171f8e66ff3609f6be079955f4b2c1a7a6f8ca',
+      'tools:ptc-plus-repl': 'bfe987333ec3cb807bc9a1662d09c17ac2985f65e2b7adf149eccf6f4b1746ae',
       // The host renders this section, and the tool executor that owns the renderer states
       // the program SDK in its own words. The plugin's appended segment is hashed separately
       // below and did not change, so the delivered difference belongs to the host's text.

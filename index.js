@@ -507,8 +507,11 @@ function installPtCRuntime(ctx, resolvedConfig, seam, toolSchemasForAgent, toolS
       return projected
     }))
     disposers.push(() => capabilityEnvironment.dispose())
-    disposers.push(ctx.on('agent/pre-step', (payload, next) => capabilityEnvironment.preStep(payload, next,
-      directSurface.stepAdmissionForRequest(payload.agent, payload.signal)), { prepend: true }))
+    disposers.push(ctx.on('agent/pre-step', async (payload, next) => {
+      const decision = await capabilityEnvironment.preStep(payload, next,
+        directSurface.stepAdmissionForRequest(payload.agent, payload.signal))
+      return runtimeBridge.reconcileContinuation(payload, decision)
+    }, { prepend: true }))
     disposers.push(ctx.on('agent/created', ({ agent }) => {
       if (runCodeDefinitionFor(ctx.tools, agent) !== undefined) {
         runtimeBridge.prepareAgent(agent)

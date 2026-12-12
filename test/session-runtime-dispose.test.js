@@ -262,6 +262,7 @@ test('a continuable child releases its parked worker on reset, parent disposal o
     await runtime.disposeAgent(session.id)
     await runtime.disposeSession(session.id)
     assert.equal(kernel.disposed, false)
+    assert.equal(await runtime.canContinue(session), true)
     if (boundary === 'parent') await runtime.disposeSession('parent')
     if (boundary === 'reset') await runtime.resetEnvironment(session)
     if (boundary === 'hidden') {
@@ -270,6 +271,7 @@ test('a continuable child releases its parked worker on reset, parent disposal o
     } else {
       assert.equal(runtime.kernels.has(session.id), false)
     }
+    assert.equal(await runtime.canContinue(session), false)
     assert.equal((await run('second', 'return typeof retained')).value, 'undefined', boundary)
     assert.equal(kernel.disposed, true)
   }

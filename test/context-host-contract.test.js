@@ -155,6 +155,7 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
     provideWorkingDirectoryFixture(ctx)
     ctx.effect(() => ctx.provide('ptcRuntime', createFixtureExecutionProvider({
       language: 'typescript', isolation: 'worker-thread',
+      retainsState: true,
       resolve(request) { return { ...request, cwd: root, timeoutMs: null } },
       async run() { throw new Error('PTC Plus must own execution in this fixture') },
     })))
@@ -210,6 +211,13 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
     await ctx.plugin(subagentTool, { provider: 'spawn' }).await()
     await ctx.plugin(subagentTool, { provider: 'fork', toolName: 'subagent_fork' }).await()
     const continuity = !statisticsEnabled
+    if (continuity) ctx.on('agent/pre-step', async ({ agent }, next) => {
+      const decision = await next()
+      if (decision.kind !== 'enter' || agent.session.header.origin !== 'subagent') return decision
+      const output = createUserMessage({ source: { kind: 'ptc-mode' },
+        content: [{ type: 'text', text: 'Deferred tool output for this child' }] })
+      return { ...decision, messages: [...decision.messages, output] }
+    })
     if (continuity) {
       await mkdir(join(root, 'ptc-plus'), { recursive: true })
       await writeFile(join(root, 'ptc-plus', 'bindings.json'), JSON.stringify({ entries: [{
@@ -277,6 +285,8 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
           ['return probeTotal()', 20],
           ['const probeAmounts = probeAmounts.filter(v => v >= 10); return probeTotal()', 12],
         ]) {
+          const nextRequest = requests.length
+          const startSeq = created.at(-1).session.snapshotEvents().length
           cells.push(program)
           await ctx.subagents.sendMessage(owner.agent, child.id, [{ type: 'text', text: 'Continue' }], { signal: signal() })
           await ctx.subagents.waitForTreeWork(owner.agent)
@@ -285,6 +295,14 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
           assert.equal(ctx.agents.get(child.id), undefined)
           const result = results().at(-1).data
           assert.equal(result.message.content[0].text.trim(), String(total))
+          const prompt = JSON.stringify(requests[nextRequest].messages)
+          assert.doesNotMatch(prompt, /fresh persistent PTC environment/)
+          const delivered = created.at(-1).session.snapshotEvents().slice(startSeq)
+            .filter(event => event.type === 'user/message' && event.data.source?.kind === 'ptc-mode')
+            .map(event => event.data.content[0].text)
+          assert.equal(delivered.filter(text => text.includes('PTC Plus continues the previous computation')).length, 1)
+          assert.ok(delivered.includes('Deferred tool output for this child'))
+          assert.match(prompt, /PTC Plus continues the previous computation/)
         }
       }
       const store = new CapabilityStatisticsStore({ filename: join(root, 'lineage.json'), ctx })

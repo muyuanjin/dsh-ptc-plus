@@ -1311,6 +1311,15 @@ function continuationParent(session, log) {
   if (descriptor?.data?.mode === 'continuable') return header.parentSession
 }
 
+function matchesContinuation(kernel, session, log) {
+  if (!kernel?.waitingForContinuation || kernel.disposed || !kernel.client.worker
+    || continuationParent(session, log) !== kernel.continuationParent
+    || !isDeepStrictEqual(session?.header, kernel.session.header)) return false
+  const visible = comparableVisibleCalls(sessionEvents(log), visibleExecutableCallSeqs(log))
+  return [...kernel.continuationSources].every(([seq, source]) =>
+    source !== undefined && visible.sources.get(seq) === source)
+}
+
 function sessionOf(sessionContext) {
   if (typeof sessionContext !== 'object' || sessionContext === null) {
     return {
@@ -1460,6 +1469,18 @@ export class SessionRuntime {
     return kernel?.observe(expected, signal)
   }
 
+  async canContinue(session, signal) {
+    const kernel = this.kernels.get(String(session.id))
+    if (!kernel?.waitingForContinuation) return false
+    try {
+      const log = await this.readSessionLog(session, signal)
+      return !this.disposed && !signal?.aborted && this.kernels.get(String(session.id)) === kernel
+        && matchesContinuation(kernel, session, log)
+    } catch {
+      return false
+    }
+  }
+
   async runTentative(sessionContext, request, { programCompletion = false } = {}) {
     const completed = result => Object.freeze({ result, settlement: undefined })
     if (this.disposed) return completed({ logs: [], error: { kind: 'abort', message: 'PTC runtime disposed' } })
@@ -1527,9 +1548,7 @@ export class SessionRuntime {
     let kernel = this.kernels.get(sessionId)
     const parent = continuationParent(session, sessionLog)
     if (kernel?.waitingForContinuation) {
-      const visible = comparableVisibleCalls(sessionEvents(sessionLog), visibleExecutableCallSeqs(sessionLog))
-      if (parent !== kernel.continuationParent || !isDeepStrictEqual(session?.header, kernel.session.header)
-        || ![...kernel.continuationSources].every(([seq, source]) => source !== undefined && visible.sources.get(seq) === source)) {
+      if (!matchesContinuation(kernel, session, sessionLog)) {
         await this.#releaseKernel(sessionId)
         kernel = undefined
       } else {

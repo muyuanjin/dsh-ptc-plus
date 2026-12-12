@@ -866,6 +866,21 @@ function applyEditableSlots(definition, promptText, slotPatches) {
       sessions.reconfigure(nextConfig)
       currentConfig = sessions.config
     },
+    async reconcileContinuation({ agent, signal }, decision) {
+      if (!active || decision.kind !== 'enter' || agent?.session?.header?.origin !== 'subagent') return decision
+      // DSH also uses ptc-mode for deferred tool output. Match only its startup reminder.
+      const suffix = agent.session.header.isSeeded ? ' The parent session has its own environment.' : ''
+      const startup = '<system-reminder>\nThis session has a fresh persistent PTC environment for `run_code`. Recreate variables and object handles before using them. Check files and completed external actions before repeating work.'
+        + suffix + '\n</system-reminder>'
+      const index = decision.messages.findIndex(message => message.source?.kind === 'ptc-mode'
+        && message.content?.length === 1 && message.content[0].type === 'text' && message.content[0].text === startup)
+      if (index < 0 || !await sessions.canContinue(agent.session, signal) || !active) return decision
+      // Preserve the proposed ID so DSH can acknowledge delivery on session/event.
+      const messages = [...decision.messages]
+      messages[index] = { ...messages[index], content: [{ ...messages[index].content[0],
+        text: '<system-reminder>\nPTC Plus continues the previous computation in this session.' + suffix + '\n</system-reminder>' }] }
+      return { ...decision, messages }
+    },
     observeRepl(id, memory, signal) { return sessions.observe(id, memory, signal) },
     withSubmission,
     readSubmissionLog,

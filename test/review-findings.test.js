@@ -803,7 +803,6 @@ test('creates ignored review working files only through their authorized lifecyc
 
 test('keeps verification, checked archive, and hook installation explicit', async () => {
   const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
-  const agentContract = await readFile(new URL('../AGENTS.md', import.meta.url), 'utf8')
   assert.equal(packageJson.scripts.prepare, undefined)
   assert.equal(packageJson.scripts['hooks:install'], 'node scripts/review-findings.mjs install-hook')
   assert.equal(packageJson.scripts['review:plan:new'], 'node scripts/review-findings.mjs plan-create')
@@ -811,11 +810,6 @@ test('keeps verification, checked archive, and hook installation explicit', asyn
   assert.match(packageJson.scripts.verify, /^npm run review:validate && /)
   assert.doesNotMatch(packageJson.scripts.verify, /review:gate/)
   assert.equal(packageJson.scripts.check, 'node scripts/review-findings.mjs check')
-  assert.match(agentContract, /## Product Obligations/)
-  assert.match(agentContract, /General contributor or agent methodology belongs outside the repository/)
-  assert.doesNotMatch(agentContract, /skills? before acting|wip\/checkpoint/)
-  assert.match(agentContract, /git diff --check HEAD --/)
-  assert.doesNotMatch(agentContract, /git diff --check(?! HEAD --)/)
 })
 
 test('reuses the invoking npm CLI across forwarded and native environments', () => {

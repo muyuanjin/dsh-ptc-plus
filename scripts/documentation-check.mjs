@@ -38,7 +38,8 @@ function localTarget(root, filename, url) {
   return pathname ? path.resolve(path.dirname(path.join(root, filename)), pathname) : path.join(root, filename)
 }
 
-function documentReferences(root, filename, source) {
+function documentReferences(root, filename, input) {
+  const source = input.replace(/^\uFEFF/, '')
   const links = []
   const commands = []
   const tree = fromMarkdown(source)
@@ -48,8 +49,13 @@ function documentReferences(root, filename, source) {
       if (target) links.push({ target, line: node.position.start.line })
     }
     if (node.type === 'inlineCode' || node.type === 'code') {
-      for (const match of node.value.matchAll(/\bnpm run ([\w:.-]+)([^\w:.-]|$)/g)) {
-        if (match[2] !== '<') commands.push({ name: match[1], line: node.position.start.line })
+      const { start } = node.position
+      const fenced = node.type === 'code' && /^(?:`{3}|~{3})/.test(source.slice(start.offset, start.offset + 3))
+      const lines = node.value.split(/\r\n?|\n/)
+      for (const [index, value] of lines.entries()) {
+        for (const match of value.matchAll(/\bnpm run ([\w:.-]+)([^\w:.-]|$)/g)) {
+          if (match[2] !== '<') commands.push({ name: match[1], line: start.line + Number(fenced) + index })
+        }
       }
     }
   })

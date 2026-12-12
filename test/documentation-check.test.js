@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { documentationChanges, verifyDocumentation } from '../scripts/documentation-check.mjs'
+import { fileURLToPath } from 'node:url'
+import { documentationChanges, isDocumentationPath, verifyDocumentation } from '../scripts/documentation-check.mjs'
 import { checkReviewLedger, verifyCandidate } from '../scripts/review-findings.mjs'
 
 const entry = (name, blob = 'old', mode = '100644') => ({ path: Buffer.from(name), identity: `${mode} blob ${blob}` })
@@ -45,6 +46,29 @@ test('documentation verification catches missing targets, reference links and un
   await assert.rejects(() => verifyDocumentation(root, selection), /missing local link target.*\n.*unknown npm script absent/)
   await unlink(join(root, 'docs/guide.md'))
   await assert.rejects(() => verifyDocumentation(root, { ...selection, inventory: ['README.md'] }), /README.md:1: missing local link/)
+})
+
+test('project documentation resolves local targets and npm scripts on the current checkout', async () => {
+  const root = fileURLToPath(new URL('../', import.meta.url))
+  const docs = await readdir(join(root, 'docs'), { recursive: true, withFileTypes: true })
+  const files = (await readdir(root)).filter(isDocumentationPath)
+  for (const entry of docs) {
+    if (entry.isFile() && entry.name.endsWith('.md')) {
+      files.push(join(entry.parentPath, entry.name).slice(root.length).replaceAll('\\', '/'))
+    }
+  }
+  assert.ok(files.includes('AGENTS.md'))
+  assert.ok(files.includes('docs/README.md'))
+  await verifyDocumentation(root, { files, inventory: files })
+})
+
+test('documentation diagnostics identify each command line inside fenced and indented blocks', async t => {
+  const root = await fixture(t)
+  const files = ['docs/guide.md']
+  await writeFile(join(root, files[0]), '\uFEFF~~~sh\r\nnpm run verify\r\nnpm run x\r\nnpm run y\r\n~~~\r\n\r\n    npm run z\r\n')
+  await assert.rejects(() => verifyDocumentation(root, { files, inventory: files }), {
+    message: 'docs/guide.md:3: unknown npm script x\ndocs/guide.md:4: unknown npm script y\ndocs/guide.md:7: unknown npm script z',
+  })
 })
 
 test('documentation verification keeps dotted npm script names intact', async t => {

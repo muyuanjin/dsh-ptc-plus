@@ -640,6 +640,9 @@ test('replays each journal node with its recorded binding mode', async (t) => {
   // set; the shared journal schema rejects any field introduced after it.
   const strictPredecessor = structuredClone(strictResult)
   delete strictPredecessor.meta.dshPtcPlus.executionCwd
+  delete strictPredecessor.meta.dshPtcPlus.cellSurface
+  delete strictPredecessor.meta.dshPtcPlus.values
+  delete strictPredecessor.meta.dshPtcPlus.unrecordedBindings
   strictPredecessor.meta.dshPtcPlus.version = 3
   strictPredecessor.meta.dshPtcPlus.bindingMode = 'strict'
   delete strictPredecessor.meta.dshPtcPlus.bindingPolicy

@@ -162,6 +162,10 @@ test('idle expiration survives duplicate unload, failed cleanup and concurrent r
   t.mock.timers.tick(299999)
   await runtime.disposeSession(session.id, session)
   assert.equal(await runtime.reserveContinuation(session, AbortSignal.abort()), false)
+  const readLog = runtime.readSessionLog
+  runtime.readSessionLog = async () => { throw new Error('history unavailable') }
+  assert.equal(await runtime.reserveContinuation(session), false)
+  runtime.readSessionLog = readLog
   t.mock.timers.tick(1)
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(await runtime.reserveContinuation(session), false)

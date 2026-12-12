@@ -2331,6 +2331,12 @@ test('Web refresh names both tools and reuses one inventory across changes and c
   assert.equal(opened.message.source.snapshot.capabilities, undefined)
   const history = structuredClone(agent.session.snapshotEvents())
   assert.equal(capabilityPlanTextFromMessage(opened.message, agent.id, history), text)
+  const wrongPlan = structuredClone(opened.message)
+  wrongPlan.source.snapshot.plan.enabled = false
+  assert.equal(readCapabilityContextMessage(wrongPlan, agent.id, history), undefined)
+  const wrongPrevious = structuredClone(opened.message)
+  wrongPrevious.source.previousId = 'missing'
+  assert.equal(readCapabilityContextMessage(wrongPrevious, agent.id, history), undefined)
   assert.equal(readCapabilityContextMessage(opened.message, agent.id, []), undefined)
   const altered = structuredClone(opened.message)
   altered.content[0].text += ' extra'
@@ -2355,6 +2361,10 @@ test('Web refresh names both tools and reuses one inventory across changes and c
   assert.equal(compacted.message.source.incremental, false)
   assert.match(compacted.message.content[0].text, /tools\.read/)
   assert.match(compacted.message.content[0].text, /tools\.web_search: closed -> on-demand/)
+  agent.session.deriveMessages = () => { throw new Error('visible messages unavailable') }
+  const fallback = await restored.refresh(agent, [], agent.signal)
+  assert.equal(fallback.message.source.previousId, undefined)
+  assert.match(fallback.message.content[0].text, /tools\.read/)
 })
 
 test('refresh delivers an edited overage sentence even when the excess stays constant', async t => {

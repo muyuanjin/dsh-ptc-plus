@@ -121,7 +121,10 @@ await runBrowserCases(selected, async (browser, item) => {
       await openHover()
       await assertBoundedCue()
       assert.equal(await preview.evaluate(element => getComputedStyle(element).overflowY), 'clip', id)
-      assert.equal(await preview.locator('.ptcPlusToolCode').textContent().then(text => text.includes('value119')), false, id)
+      assert.match(await preview.locator('.ptcPlusToolCode').textContent(), /value119/, id)
+      const codeArea = preview.locator('.ptcPlusToolHoverScroll')
+      assert.ok(await codeArea.evaluate(node => node.clientHeight >= 19 && node.scrollHeight > node.clientHeight),
+        id + '/source needs at least one visible line')
       // A hidden label retains DOM text; the visible-bounds oracle must reject it.
       const hiddenCue = await page.addStyleTag({ content: '.ptcPlusToolHoverBounded{display:none!important}' })
       try { await assert.rejects(assertBoundedCue, /invisible bounded cue/) }
@@ -204,19 +207,23 @@ await runBrowserCases(selected, async (browser, item) => {
       await page.waitForTimeout(550)
       await page.mouse.move(width - 3, height - 3)
       await openHover()
-      const box = await preview.boundingBox()
-      const x = box.x + box.width / 2
-      const y = box.y + Math.min(70, box.height / 2)
-      // Move under the overlay without injecting a fake wheel target. The
-      // passive preview disappears; the same pixels remain conversation input.
-      await page.mouse.move(x, y)
+      const scroll = preview.locator('.ptcPlusToolHoverScroll')
+      await scroll.hover({ timeout: 3000 })
       const before = await page.evaluate(() => document.querySelector('#scroller').scrollTop)
       await page.mouse.wheel(0, 180)
-      await page.waitForFunction(before => document.querySelector('#scroller').scrollTop > before, before)
-      assert.equal(await preview.count(), 0, id + '/visible overlay stole wheel')
-      await page.evaluate(() => document.querySelector('#scroller').scrollTop = 0)
-      await page.waitForTimeout(550)
-      await page.mouse.move(width - 3, height - 3)
+      await page.waitForFunction(() => document.querySelector('.ptcPlusToolHoverScroll')?.scrollTop > 0, null, { timeout: 3000 })
+      await page.mouse.wheel(150, 0)
+      await page.waitForFunction(() => document.querySelector('.ptcPlusToolHoverScroll')?.scrollLeft > 0, null, { timeout: 3000 })
+      await page.mouse.wheel(0, 100000)
+      await page.waitForFunction(() => {
+        const node = document.querySelector('.ptcPlusToolHoverScroll')
+        return node && node.scrollTop + node.clientHeight >= node.scrollHeight - 1
+      }, null, { timeout: 3000 })
+      await page.mouse.wheel(0, 180)
+      await page.waitForTimeout(200)
+      assert.equal(await page.evaluate(() => document.querySelector('#scroller').scrollTop), before, id)
+      assert.equal(await preview.count(), 1, id)
+      await moveAway()
       await openHover()
       // First wheel while the pointer is still on the anchor must scroll the
       // conversation and cancel the preview, even before its next React render.
@@ -242,13 +249,14 @@ await runBrowserCases(selected, async (browser, item) => {
       await preview.waitFor()
       assert.equal(await preview.evaluate(element => getComputedStyle(element).pointerEvents), 'none', id)
       assert.equal(await preview.evaluate(element => getComputedStyle(element).overflowY), 'clip', id)
-      // CSS counterexample: making the actual owned preview hit-testable must
-      // be observable at the same coordinates, not pass a tautological fixture.
+      // Outside the code, the preview still passes through to the conversation.
       const geometry = await preview.boundingBox()
       const point = { x: geometry.x + 5, y: geometry.y + 5 }
       assert.equal(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.ptcPlusToolHover'), point), false, id)
-      await page.addStyleTag({ content: '.ptcPlusToolHover{pointer-events:auto!important}' })
-      assert.equal(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.ptcPlusToolHover'), point), true, id + '/hit-test counterexample')
+      await page.mouse.move(point.x, point.y)
+      await page.mouse.wheel(0, 120)
+      await page.waitForFunction(() => document.querySelector('#scroller').scrollTop > 0)
+      await preview.waitFor({ state: 'detached' })
       return
     }
     await openHover()
@@ -337,4 +345,4 @@ await runBrowserCases(selected, async (browser, item) => {
     return { page: browser, close: () => browser.close() }
   },
 })
-console.log(`Tool hover: ${selected.length}/${cases.length} passive preview, placement, scroll, touch and portal cases passed.`)
+console.log(`Tool hover: ${selected.length}/${cases.length} preview, placement, scroll, touch and portal cases passed.`)

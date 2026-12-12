@@ -68,7 +68,7 @@ export function useHoverIntent(React, open) {
       if (pointerType !== 'mouse' || (last?.x === x && last.y === y)) return
       const bounds = surface.getBoundingClientRect()
       clearTimeout(timer)
-      // Passive previews do not receive pointerenter. Keep their pixels protected.
+      // The preview frame passes pointer events through outside its code area.
       if (x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom) {
         last = { x, y, arrived: true }
         return

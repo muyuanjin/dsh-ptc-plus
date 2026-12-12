@@ -71,7 +71,6 @@ export function createPtcToolView(React, deps) {
         : h('span', { className: 'ptcPlusFeatureDetail', title: feature.detail }, feature.detail))))
     const collapsedContent = h('div', { className: 'ptcPlusToolPreview' }, summaryLine, features)
     const body = open ? renderBody(true) : null
-    const sourceExcerpt = toolHoverExcerpt(view.code, 6)
     const outputExcerpt = toolHoverExcerpt(view.output, 3)
     const preview = h(React.Fragment, null,
       h('div', { className: 'ptcPlusToolHoverHeader', 'data-state': view.state },
@@ -82,12 +81,13 @@ export function createPtcToolView(React, deps) {
         view.description === '' ? null : h('div', { className: 'ptcPlusToolHoverDescription',
           'data-generated': view.descriptionGenerated ? 'true' : undefined,
           title: view.descriptionGenerated ? t('tool.descriptionGenerated') : undefined }, view.description),
-        view.code === '' ? null : h('div', { className: 'ptcPlusToolHoverSection' },
+        view.code === '' ? null : h('div', { className: 'ptcPlusToolHoverSection ptcPlusToolHoverSource' },
           h('span', { className: 'ptcPlusToolSectionLabel' }, `${t('tool.source')} · TypeScript`),
-          isHostComponent(CodeBlock) ? h(CodeBlock, {
-            code: sourceExcerpt.text, lang: 'typescript', showHeader: false, lineNumbers: true,
-            className: 'ptcPlusToolCode ptcPlusToolHoverCode',
-          }) : h('pre', { className: 'ptcPlusToolCode ptcPlusToolHoverCode' }, sourceExcerpt.text)),
+          h('div', { className: 'ptcPlusToolHoverScroll', tabIndex: -1 },
+            isHostComponent(CodeBlock) ? h(CodeBlock, {
+              code: view.code, lang: 'typescript', showHeader: false, lineNumbers: true,
+              className: 'ptcPlusToolCode ptcPlusToolHoverCode',
+            }) : h('pre', { className: 'ptcPlusToolCode ptcPlusToolHoverCode' }, view.code))),
         view.output === '' ? null : h('div', { className: 'ptcPlusToolHoverSection' },
           h('span', { className: 'ptcPlusToolSectionLabel' }, t('tool.result')),
           h('pre', { className: 'ptcPlusIoText', 'data-error': view.state === 'error' || undefined }, outputExcerpt.text)),
@@ -95,7 +95,7 @@ export function createPtcToolView(React, deps) {
       h('div', { className: 'ptcPlusToolHoverFooter' },
         h('span', null, t('tool.previewHint')),
         h('span', { className: 'ptcPlusToolHoverBounded',
-          'data-truncated': sourceExcerpt.truncated || outputExcerpt.truncated || undefined,
+          'data-truncated': outputExcerpt.truncated || undefined,
         }, t('tool.previewBounded'))))
     const wrapRow = anchor => h(ToolHoverAnchor, { disabled: !hoverEnabled || open || !previewable, content: preview }, anchor)
     if (hasDisclosureRow) {

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Partially superseded by [0054](0054-scroll-preview-source.md) for source display and wheel handling.
 
 ## Context
 

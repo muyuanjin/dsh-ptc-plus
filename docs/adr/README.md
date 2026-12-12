@@ -33,3 +33,4 @@ This directory records stable design constraints for PTC Plus. An ADR states a d
 - [0051: Persist Explicit Host Environment Resets](0051-persist-explicit-host-environment-resets.md) — public reset retires earlier computation durably while Agent disposal preserves recovery.
 - [0052: Require independent review by risk](0052-require-independent-review-by-risk.md)
 - [0053: Separate refresh text from inventory recovery](0053-capability-refresh.md)
+- [0054: Scroll the source in execution previews](0054-scroll-preview-source.md)

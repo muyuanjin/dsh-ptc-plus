@@ -7294,7 +7294,7 @@ test.each(['configForms', 'settingsScope'])('tool hover setting applies live thr
   expect(row.querySelector('.ptcPlusIoText').textContent).toBe('42')
 })
 
-test.each(['native', 'wrapped', 'fallback-row'])('tool hover shows a passive excerpt after dwell with %s components', async mode => {
+test.each(['native', 'wrapped', 'fallback-row'])('tool hover shows recorded content after dwell with %s components', async mode => {
   vi.useFakeTimers()
   const inspect = vi.fn()
   const block = { kind: 'tool-result', callId: 'hover-call',
@@ -7417,7 +7417,7 @@ test.each(['running', 'error', 'stopped'])('tool hover follows recorded %s lifec
   expect(document.querySelector('.ptcPlusToolHover')).toBeNull()
 })
 
-test('tool hover bounds excerpts while expansion retains the complete record and Copy', async () => {
+test('tool hover scrolls full source while expansion retains complete output and Copy', async () => {
   vi.useFakeTimers()
   const source = Array.from({ length: 40 }, (_, i) => `const value${i} = ${i}`).join('\n')
   const output = Array.from({ length: 30 }, (_, i) => `output ${i}`).join('\n')
@@ -7431,7 +7431,12 @@ test('tool hover bounds excerpts while expansion retains the complete record and
   fireEvent.pointerEnter(row)
   await act(() => vi.advanceTimersByTimeAsync(400))
   const preview = document.querySelector('.ptcPlusToolHover')
-  expect(preview.querySelector('.ptcPlusToolCode').textContent).not.toContain('value6')
+  const scroll = preview.querySelector('.ptcPlusToolHoverScroll')
+  expect(scroll.querySelector('.ptcPlusToolCode').textContent).toBe(source)
+  fireEvent.pointerDown(scroll)
+  fireEvent.wheel(scroll, { deltaY: 120 })
+  fireEvent.scroll(scroll)
+  expect(document.querySelector('.ptcPlusToolHover')).toBe(preview)
   expect(preview.querySelector('.ptcPlusIoText').textContent).not.toContain('output 3')
   expect(preview.querySelector('.ptcPlusToolHoverBounded').textContent).toBe(SETTINGS_COPY.en['tool.previewBounded'])
   fireEvent.click(row.querySelector('[aria-expanded]'))

@@ -38,6 +38,7 @@ function placeToolHover(anchor, preview, pointer) {
   if (available < 100 || width < 100) return false
   preview.style.width = `${previewWidth}px`
   preview.style.maxHeight = `${available}px`
+  preview.dataset.compact = String(available < 230 && !!preview.querySelector('.ptcPlusToolHoverScroll'))
   preview.style.left = onRight ? `${right}px` : `${Math.max(leftEdge + margin,
     Math.min(rect.left + 16, leftEdge + width - previewWidth - margin))}px`
   preview.style.top = onRight
@@ -47,23 +48,23 @@ function placeToolHover(anchor, preview, pointer) {
       : `${rect.bottom + gap}px`
   preview.dataset.placement = onRight ? 'right' : onTop ? 'top' : 'bottom'
   preview.style.visibility = 'visible'
-  preview.dataset.clipped = String([...preview.querySelectorAll(
-    '.ptcPlusToolHoverContent,.ptcPlusToolHoverSection,.ptcPlusToolHoverDescription,.ptcPlusFeatures,pre',
+  preview.dataset.clipped = String(preview.dataset.compact === 'true' || [...preview.querySelectorAll(
+    '.ptcPlusToolHoverContent,.ptcPlusToolHoverSection,.ptcPlusToolHoverDescription,.ptcPlusFeatures,.ptcPlusIoText',
   )].some(element => element.scrollHeight > element.clientHeight + 1
     || element.scrollWidth > element.clientWidth + 1))
   return true
 }
 
 /**
- * Passive quick peeks never enter hit testing. Shared capture observers cancel
- * every pending/visible tool preview on wheel or scroll without cancelling or
- * redispatching the event. A fresh pointer gesture after idle owns reopening.
+ * Conversation scrolling cancels previews. The code viewport owns its native
+ * wheel and scroll events, including at either end of the source.
  */
 export function createToolHover(React, createPortal) {
   const h = React.createElement
   const subscribers = new Set()
   let lastScroll = -Infinity
-  const scrolling = () => {
+  const scrolling = event => {
+    if (event.target?.closest?.('.ptcPlusToolHoverScroll')) return
     lastScroll = Date.now()
     for (const cancel of subscribers) cancel()
   }
@@ -159,6 +160,11 @@ export function createToolHover(React, createPortal) {
       popover: typeof HTMLElement.prototype.showPopover === 'function' ? 'manual' : undefined,
       style: { visibility: 'hidden' },
       role: 'tooltip',
+      onPointerEnter: intent.reset,
+      onPointerLeave: event => {
+        if (event.relatedTarget instanceof Node && anchorRef.current?.contains(event.relatedTarget)) return
+        dismiss()
+      },
     }, content)
     return h('div', {
       className: 'ptcPlusTool', ref: anchorRef,
@@ -167,6 +173,7 @@ export function createToolHover(React, createPortal) {
         arm(event)
       },
       onPointerMove: event => {
+        if (previewRef.current?.contains(event.target)) return
         const point = lastPointer.current
         lastPointer.current = [event.clientX, event.clientY]
         if (point === null || point[0] !== event.clientX || point[1] !== event.clientY) arm(event)
@@ -176,13 +183,15 @@ export function createToolHover(React, createPortal) {
         lastPointer.current = null
         dismiss()
       },
-      onPointerDownCapture: cancel,
+      onPointerDownCapture: event => {
+        if (!previewRef.current?.contains(event.target)) cancel()
+      },
       onKeyDownCapture: event => { if (event.key === 'Escape') cancel() },
       onFocusCapture: event => {
         if (event.target.matches(':focus-visible')) { lastPointer.current = null; clearPending(); show() }
       },
       onBlurCapture: event => {
-        if (!event.currentTarget.contains(event.relatedTarget)) dismiss()
+        if (!event.currentTarget.contains(event.relatedTarget) && !previewRef.current?.contains(event.relatedTarget)) dismiss()
       },
     }, children, preview === null ? null : typeof createPortal === 'function'
       ? createPortal(preview, document.body) : preview)

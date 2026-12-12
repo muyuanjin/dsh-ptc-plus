@@ -1324,7 +1324,7 @@ export function auditRuntimeContexts(events, config = {}) {
     const aggregateClear = aggregate && source.form === undefined
       && collectModelText(event.data?.content).join('\n') === 'Current runtime context: none. Earlier runtime-context snapshots no longer apply.'
     const capability = event.type === 'user/message'
-      ? readCapabilityContextMessage(event.data, events.find(item => item.type === 'session')?.id) : undefined
+      ? readCapabilityContextMessage(event.data, events.find(item => item.type === 'session')?.id, events) : undefined
     const ptc = event.type === 'user/message' ? readRuntimeMessage(event.data) ?? capability : undefined
     if (event.type === 'user/message' && isPtcMessageSource(source)
       && ['snapshot', 'notice', 'catalog', 'capability-plan', 'capability-navigation', 'capability-descriptions', 'capability-contracts'].includes(source.form) && ptc === undefined

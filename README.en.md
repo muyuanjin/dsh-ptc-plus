@@ -138,6 +138,8 @@ Search uses English/Chinese lexical matching, and a miss does not prove that a t
 
 With capability management enabled, interface changes after a DSH update append a notice when the conversation resumes: on-demand capabilities share one retrieval instruction and a list of names, full disclosure supplies complete replacement contracts, and withdrawn capabilities explicitly revoke their earlier contracts. With the accepted notice retained and no further interface changes, continuation or restart does not repeat it.
 
+When you change capabilities during a session, the refresh names newly available capabilities and changes in disclosure. Withdrawals are reported as a count. Use `capabilities.search` for on-demand contracts. The refresh omits unchanged tool definitions while their original instructions remain visible. The session log keeps recovery data separately. Source metadata size does not measure the length of injected text.
+
 ## Global bindings: reuse functions across sessions
 
 Session variables serve the current task, and **global bindings** save common TypeScript functions for multiple sessions to load: after saving `textTools`, the model can call `textTools.clean(text)`. Create entries by hand, import `.ts` files, or ask the model:

@@ -139,10 +139,93 @@ export function capabilityConfiguration(config) {
   }
 }
 
-function sourcePlan(message, id) {
+// A refresh refers directly to a full inventory in this log. Never follow a
+// chain of refreshes or substitute today's Host inventory during replay.
+function earlierPlan(history, message, id, messageId) {
+  const end = history.findIndex(event => event.type === 'user/message' && event.data?.id === message.id)
+  for (let i = (end < 0 ? history.length : end) - 1; i >= 0; i--) {
+    const event = history[i]
+    if (event.type !== 'user/message') continue
+    if (readRuntimeAvailability(event.data) === 'disabled') break
+    const source = event.data?.source
+    if (source?.kind === PTC_MESSAGE_SOURCE_KIND && source.sessionId === id && source.form === CAPABILITY_PLAN_FORM
+      && (messageId === undefined || event.data.id === messageId)) return event.data
+  }
+  throw new Error('missing session capability plan base')
+}
+
+function refreshText(previous, snapshot, incremental) {
+  const before = new Map(previous.plan.entries.map(entry => [entry.id, entry.selection]))
+  const changes = []
+  let withdrawn = 0
+  for (const entry of snapshot.plan.entries) {
+    const old = before.get(entry.id)
+    before.delete(entry.id)
+    if (old === entry.selection) continue
+    if (entry.selection === 'closed') {
+      if (old !== undefined) withdrawn++
+    } else changes.push(entry.id + ': ' + (old ?? 'absent') + ' -> ' + entry.selection)
+  }
+  for (const old of before.values()) if (old !== 'closed') withdrawn++
+  if (withdrawn) changes.push('Capabilities withdrawn: ' + withdrawn + '. Check capabilities.search before reuse.')
+  const summary = changes.length ? changes.join('\n') : 'No capability selection changes.'
+  return [incremental ? 'PTC Plus session capability environment refreshed. Other contracts remain unchanged.' : '',
+    summary, changes.some(line => line.endsWith(' -> on-demand'))
+      ? 'For on-demand contracts use capabilities.search({query}) with the capability name.' : ''].filter(Boolean).join('\n')
+}
+
+function instructionsVisible(message, visible, history, snapshot) {
+  const instructionsId = message.source.instructionsId ?? message.id
+  const item = visible.find(candidate => candidate.id === instructionsId)
+  if (!item || item.source?.incremental || item.source?.form !== CAPABILITY_PLAN_FORM) return false
+  try {
+    const id = message.source.sessionId
+    const original = sourcePlan(item, id, history)
+    return original !== undefined && capabilityPlanText(original, id) === capabilityPlanText(snapshot, id)
+  } catch { return false }
+}
+
+function refreshMessage(snapshot, id, previous, history, visible) {
+  const prior = sourcePlan(previous, id, history)
+  if (!prior?.plan.enabled || !snapshot.plan.enabled) return planMessage(snapshot, id, true)
+  const base = previous.source.inventoryId === undefined ? previous
+    : earlierPlan(history, previous, id, previous.source.inventoryId)
+  const inventory = base.source.snapshot
+  const reuse = digest(inventory.capabilities) === digest(snapshot.capabilities)
+  const incremental = reuse && instructionsVisible(previous, visible, history, snapshot)
+    && visible.some(item => item.id === previous.id && messageText(item) === messageText(previous))
+    && capabilityPlanText(prior, id) === capabilityPlanText(snapshot, id)
+    && !history.slice(history.findLastIndex(event => event.data?.id === previous.id) + 1)
+      .some(event => event.data?.source?.form === 'capability-contracts')
+  const full = planMessage(snapshot, id, true)
+  const source = { ...full.source, previousId: previous.id, incremental }
+  if (incremental) source.instructionsId = previous.source.instructionsId ?? previous.id
+  if (reuse) {
+    const { capabilities, coverage, plan, ...inputs } = snapshot
+    source.inventoryId = base.id
+    source.snapshot = { ...inputs, ...(coverage === undefined ? {} : {
+      coverage: JSON.stringify(coverage) === JSON.stringify(inventory.coverage) ? null : coverage }),
+      plan: { enabled: plan.enabled } }
+  }
+  const summary = refreshText(prior, snapshot, incremental)
+  return createUserMessage({ source, content: [{ type: 'text', text: incremental ? summary : summary + '\n\n' + messageText(full) }] })
+}
+
+function sourcePlan(message, id, history = [], inputsOnly = false) {
   const source = message?.source
   if (source?.kind !== PTC_MESSAGE_SOURCE_KIND || source.form !== CAPABILITY_PLAN_FORM || source.sessionId !== id) return undefined
-  const snapshot = source.snapshot
+  let snapshot = source.snapshot
+  const compact = source.inventoryId !== undefined
+  if (compact) {
+    if (typeof source.inventoryId !== 'string' || !source.previousId) throw new Error('damaged capability inventory reference')
+    const base = earlierPlan(history, message, id, source.inventoryId)
+    if (base.source.inventoryId !== undefined || digest(base.source.snapshot) !== base.source.digest) {
+      throw new Error('damaged capability inventory base')
+    }
+    const { plan, coverage, ...inputs } = snapshot
+    snapshot = { ...inputs, capabilities: base.source.snapshot.capabilities,
+      ...(coverage === undefined ? {} : { coverage: coverage === null ? base.source.snapshot.coverage : coverage }), plan }
+  }
   const generation = ['ptc-capability-environment/v1', 'ptc-capability-environment/v2', 'ptc-capability-environment/v3',
     'ptc-capability-environment/v4', 'ptc-capability-environment/v5'].indexOf(snapshot?.schema)
   // A historical generation planned with exactly one planner generation for the settings
@@ -154,9 +237,9 @@ function sourcePlan(message, id) {
   // plan and therefore a v2 one).
   const expectedPlanSchema = generation >= 3 ? 'ptc-capability-plan/v3'
     : generation === 2 ? 'ptc-capability-plan/v2' : 'ptc-capability-plan/v1'
-  if (source.digest !== digest(snapshot) || generation < 0
+  if ((!compact && source.digest !== digest(snapshot)) || generation < 0
     || !Array.isArray(snapshot.capabilities)
-    || (generation < 4 && snapshot.plan?.schema !== expectedPlanSchema)) {
+    || (!compact && generation < 4 && snapshot.plan?.schema !== expectedPlanSchema)) {
     throw new Error('damaged session capability plan')
   }
   if (generation >= 1) {
@@ -196,9 +279,29 @@ function sourcePlan(message, id) {
       directoryBudgetBytes: recorded.directoryBudgetBytes,
     }),
     configurationRevision: digest(snapshot.settings) })
-  if ((generation >= 4 && snapshot.plan?.schema !== expected.schema)
-    || JSON.stringify(expected) !== JSON.stringify(snapshot.plan)
-    || messageText(message) !== messageText(planMessage(snapshot, id, source.refresh === true))) {
+  if (compact) {
+    if (snapshot.plan?.enabled !== expected.enabled || (generation < 4 && expected.schema !== expectedPlanSchema)) {
+      throw new Error('damaged compact capability plan')
+    }
+    snapshot.plan = expected
+  }
+  if (source.digest !== digest(snapshot) || JSON.stringify(expected) !== JSON.stringify(snapshot.plan)) {
+    throw new Error('inconsistent session capability plan')
+  }
+  if (inputsOnly) return snapshot
+  let text = messageText(planMessage(snapshot, id, source.refresh === true))
+  if (source.previousId !== undefined) {
+    const previous = earlierPlan(history, message, id)
+    if (previous.id !== source.previousId || source.refresh !== true || typeof source.incremental !== 'boolean') {
+      throw new Error('damaged capability refresh')
+    }
+    const prior = sourcePlan(previous, id, history, true)
+    if (source.incremental && (!compact || source.instructionsId !== (previous.source.instructionsId ?? previous.id)
+      || capabilityPlanText(prior, id) !== capabilityPlanText(snapshot, id))) throw new Error('inconsistent capability refresh')
+    const summary = refreshText(prior, snapshot, source.incremental)
+    text = source.incremental ? summary : summary + '\n\n' + text
+  }
+  if (messageText(message) !== text) {
     throw new Error('inconsistent session capability plan')
   }
   return deepFreeze(structuredClone(snapshot))
@@ -276,9 +379,9 @@ export function capabilityPlanMessage(snapshot, id, refresh = false) {
  * that needs the bytes the model read asks this projection instead. An unreplayable
  * message throws, so a lane that compares bytes cannot pass by receiving `undefined`.
  */
-export function capabilityPlanTextFromMessage(message, sessionId) {
+export function capabilityPlanTextFromMessage(message, sessionId, history = []) {
   if (message?.source?.form !== CAPABILITY_PLAN_FORM) return undefined
-  sourcePlan(message, sessionId)
+  sourcePlan(message, sessionId, history)
   return message.content[0].text
 }
 
@@ -297,14 +400,14 @@ function readInventorySuspension(message, sessionId) {
 }
 
 /** Recognize capability-owned presentation for bounded offline context accounting. */
-export function readCapabilityContextMessage(message, sessionId) {
+export function readCapabilityContextMessage(message, sessionId, history = []) {
   const source = message?.source
   if (source?.kind !== PTC_MESSAGE_SOURCE_KIND
     || !['capability-plan', 'capability-navigation', 'capability-descriptions', 'capability-contracts', SUSPENDED_FORM].includes(source.form)
     || message.content?.length !== 1 || message.content[0]?.type !== 'text'
     || typeof message.content[0].text !== 'string' || !message.content[0].text) return undefined
   if (source.form === CAPABILITY_PLAN_FORM) {
-    try { if (!sourcePlan(message, sessionId)) return undefined } catch { return undefined }
+    try { if (!sourcePlan(message, sessionId, history)) return undefined } catch { return undefined }
   }
   if (source.form === 'capability-contracts'
     && !readContractUpdate(message, source.snapshot?.planDigest, sessionId)) return undefined
@@ -1274,7 +1377,7 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
           const recorded = recordedPlan(history, id)
           if (recorded !== undefined) {
             let snapshot
-            try { snapshot = sourcePlan(recorded, id) } catch (error) {
+            try { snapshot = sourcePlan(recorded, id, history) } catch (error) {
               ctx.logger?.warn?.(`ptc-plus: ${error.message}; continuing with the host environment until /capabilities refresh`)
               const settings = { ...capabilityConfiguration(currentConfig), enabled: false, ...(currentConfig.capabilityPolicy ? { recoveryEnabled: false, previewEnabled: false, statistics: { ...capabilityConfiguration(currentConfig).statistics, enabled: false } } : {}) }
               const plan = createCapabilityPlan({ ...settings, configurationRevision: digest(settings), capabilities: [], navigationText: NAVIGATION })
@@ -1344,7 +1447,16 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       // A composition that replaces one already delivered says so, whether the
       // replacement came from an explicit refresh or from a record the delivered
       // plan no longer matches.
-      const message = planMessage(snapshot, id, (force || preceding !== undefined || suspension !== undefined) && initialized)
+      const refresh = (force || preceding !== undefined || suspension !== undefined) && initialized
+      let message
+      if (refresh && lastDelivery?.source.form === CAPABILITY_PLAN_FORM) {
+        try {
+          message = refreshMessage(snapshot, id, lastDelivery, history, agent.session.deriveMessages?.() ?? [])
+        } catch (error) {
+          ctx.logger?.warn?.(`ptc-plus: ${error.message}; publishing a complete capability plan`)
+        }
+      }
+      message ??= planMessage(snapshot, id, refresh)
       agent.signal?.throwIfAborted?.()
       signal?.throwIfAborted()
       // Initialized sessions commit a refresh and its notification atomically.
@@ -1711,7 +1823,7 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
       if (recorded === undefined) {
         throw new Error('ptc-plus: this session recorded no capability plan; a session with no live scope states the face its record froze')
       }
-      const snapshot = sourcePlan(recorded, sessionId)
+      const snapshot = sourcePlan(recorded, sessionId, events)
       // A composition answers an empty `capabilities` two ways, and only one of them is a
       // face. When an inventory was required the array is the face, empty or not. When none
       // was — no capability feature was on — nothing was supplied to the model, so the record
@@ -2024,7 +2136,7 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
         if (accepted?.digest === message.source.digest) {
           const visible = [...(payload.agent.session.deriveMessages?.() ?? []), ...decision.messages]
           const latest = visible.findLast(item => {
-            const fact = readCapabilityContextMessage(item, id)
+            const fact = readCapabilityContextMessage(item, id, history)
             return fact !== undefined && (fact.form !== CAPABILITY_PLAN_FORM || fact.enabled)
           })
           if (latest === undefined || readInventorySuspension(latest, id) !== undefined) return decision
@@ -2043,8 +2155,9 @@ export function createCapabilityEnvironment({ ctx, config, toolSchemasForAgent, 
         && !(message.source?.kind === 'skill-invocation' && !supplied(state, `skills.${message.source.name}`))) : decision.messages
       // An uncommitted proposal enters once through Host acceptance. A committed
       // plan is already in history; its ancestry cannot resurrect compacted text.
-      const planVisible = state.message && visible.some(message => message.id === state.message.id
-        && readCapabilityContextMessage(message, String(payload.agent.session.id ?? payload.agent.id))?.form === CAPABILITY_PLAN_FORM)
+      const planVisible = state.message && instructionsVisible(state.message, visible, history, state.snapshot)
+        && visible.some(message => message.id === state.message.id
+          && readCapabilityContextMessage(message, String(payload.agent.session.id ?? payload.agent.id), history)?.form === CAPABILITY_PLAN_FORM)
       const additions = state.message && !planCommitted(payload.agent, state.message)
         && !messages.some(message => message.id === state.message.id) ? [state.message] : []
       const planSupplied = planVisible || [...messages, ...additions].some(message => message.id === state.message?.id)

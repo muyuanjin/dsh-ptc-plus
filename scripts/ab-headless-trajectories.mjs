@@ -98,7 +98,7 @@ export function initialInjections(events, cwd) {
   return events.flatMap(event => {
     if (event.type !== 'user/message' || event.seq >= firstRequestSeq || event.data?.source?.kind === 'user') return []
     const text = collectModelText(event.data?.content).join('\n')
-    const capability = readCapabilityContextMessage(event.data, events.find(item => item.type === 'session')?.id)
+    const capability = readCapabilityContextMessage(event.data, events.find(item => item.type === 'session')?.id, events)
     return [{
       seq: event.seq,
       source: sourceLabel(event.data?.source),

@@ -1775,14 +1775,14 @@ test('a session whose choices live only in its delivered plan keeps them after t
   await acceptPreparation(dimensionWriting, dimensionAgent, [])
   await dimensionWriting.change(dimensionAgent,
     { scope: 'session', id: 'tools.probe', dimension: 'availability', selection: 'closed' }, dimensionAgent.signal)
-  await settle(dimensionWriting, dimensionAgent)
+  const dimensionStateWritten = await settle(dimensionWriting, dimensionAgent)
   const dimensionEvents = structuredClone(dimensionAgent.session.snapshotEvents())
   const dimensionPlan = dimensionEvents.findLast(event => event.data?.source?.form === CAPABILITY_PLAN_FORM)
   // This build wrote that decision in the compact spelling the saved configuration uses.
   assert.deepEqual(dimensionPlan.data.source.snapshot.sessionOverrides, { 'tools.probe': 'closed' })
   // The other spelling of the same decision, composed from the plan's own saved inputs so
   // it is a plan this build can validate: 0.5.4 stored the dimension rule, not the word.
-  const dimensionSnapshot = dimensionPlan.data.source.snapshot
+  const dimensionSnapshot = dimensionStateWritten.snapshot
   const objectOverrides = { 'tools.probe': { availability: 'closed' } }
   const objectSettings = sessionCapabilitySettings(dimensionSnapshot.sourceSettings, objectOverrides)
   const objectPlan = createCapabilityPlan({ ...objectSettings, capabilities: dimensionSnapshot.capabilities,
@@ -1796,7 +1796,8 @@ test('a session whose choices live only in its delivered plan keeps them after t
     : 'PTC Plus capability management is off for this session. Use the host-provided capability contracts.')
   const objectSnapshot = { ...dimensionSnapshot, sessionOverrides: objectOverrides, settings: objectSettings, plan: objectPlan }
   const dimensionSpelling = { ...structuredClone(dimensionPlan.data),
-    source: { ...dimensionPlan.data.source, refresh: false, snapshot: objectSnapshot,
+    source: { kind: dimensionPlan.data.source.kind, form: CAPABILITY_PLAN_FORM, sessionId: dimensionAgent.id,
+      refresh: false, snapshot: objectSnapshot,
       digest: createHash('sha256').update(JSON.stringify(objectSnapshot)).digest('hex') },
     content: [{ type: 'text', text: objectText }] }
   const dimensionLog = dimensionEvents.filter(event => event.data?.source?.form !== CAPABILITY_SELECTION_FORM)
@@ -2270,6 +2271,68 @@ async function settle(env, agent) {
   for (const message of decision.messages) agent.session.append('user/message', message, { surfaceOp: 'append' })
   return state
 }
+
+test('Web refresh names both tools and reuses one inventory across changes and cold restore', async t => {
+  const agent = agentFor(Session.create('web-refresh'))
+  agent.runMaintenance = operation => operation(agent.signal)
+  const ctx = { agents: { list: () => [agent] }, systemPrompt: { assemble: async () => ({ sections: [] }) } }
+  const closed = config({ 'tools.read': 'full', 'tools.web_search': 'closed', 'tools.web_fetch': 'closed' })
+  const options = { ctx, config: closed, toolSchemasForAgent: () => ['run_code', 'read', 'web_search', 'web_fetch'].map(schema) }
+  const env = createCapabilityEnvironment(options)
+  t.after(() => env.dispose())
+  const initial = await acceptPreparation(env, agent, [])
+  assert.match(initial.message.content[0].text, /tools.read/)
+  env.reconfigure(config({ 'tools.read': 'full' }))
+  const opened = await env.refresh(agent, [], agent.signal)
+  const text = opened.message.content[0].text
+  assert.match(text, /tools\.web_fetch: closed -> on-demand/)
+  assert.match(text, /tools\.web_search: closed -> on-demand/)
+  assert.doesNotMatch(text, /tools\.read|dependency:tool:read/)
+  assert.equal(opened.message.source.inventoryId, initial.message.id)
+  assert.equal(opened.message.source.snapshot.capabilities, undefined)
+  const history = structuredClone(agent.session.snapshotEvents())
+  assert.equal(capabilityPlanTextFromMessage(opened.message, agent.id, history), text)
+  assert.equal(readCapabilityContextMessage(opened.message, agent.id, []), undefined)
+  const altered = structuredClone(opened.message)
+  altered.content[0].text += ' extra'
+  assert.equal(readCapabilityContextMessage(altered, agent.id, history), undefined)
+  history.find(event => event.data?.id === initial.message.id).data.source.snapshot.capabilities.pop()
+  assert.equal(readCapabilityContextMessage(opened.message, agent.id, history), undefined)
+  env.reconfigure(closed)
+  const again = await env.refresh(agent, [], agent.signal)
+  assert.equal(again.message.source.inventoryId, initial.message.id)
+  assert.match(again.message.content[0].text, /Capabilities withdrawn: 2/)
+  assert.doesNotMatch(again.message.content[0].text, /web_fetch|web_search/)
+  const restored = createCapabilityEnvironment(options)
+  t.after(() => restored.dispose())
+  const cold = await restored.prepare(agent, [])
+  assert.deepEqual(cold.snapshot, again.snapshot)
+  assert.equal(cold.message.id, again.message.id)
+  const shortened = structuredClone(initial.message)
+  shortened.content[0].text = 'Summary'
+  agent.session.deriveMessages = () => [shortened, again.message]
+  restored.reconfigure(config({ 'tools.read': 'full' }))
+  const compacted = await restored.refresh(agent, [], agent.signal)
+  assert.equal(compacted.message.source.incremental, false)
+  assert.match(compacted.message.content[0].text, /tools\.read/)
+  assert.match(compacted.message.content[0].text, /tools\.web_search: closed -> on-demand/)
+})
+
+test('refresh delivers an edited overage sentence even when the excess stays constant', async t => {
+  const agent = agentFor(Session.create('overage-refresh'))
+  agent.runMaintenance = operation => operation(agent.signal)
+  const settings = { ...config({ 'tools.read': 'full' }), capabilityBudgetBytes: 1 }
+  const env = createCapabilityEnvironment({ ctx: { systemPrompt: { assemble: async () => ({ sections: [] }) } },
+    config: settings, toolSchemasForAgent: () => [schema('run_code'), schema('read')] })
+  t.after(() => env.dispose())
+  const first = await acceptPreparation(env, agent, [])
+  assert.ok(first.snapshot.plan.budgets.overageBytes > 0)
+  env.reconfigure({ ...settings, promptText: JSON.stringify({ schema: 'ptc-prompt-text/v1',
+    overrides: { 'plan.overageSentence': 'Updated excess {overageBytes} bytes.' } }) })
+  const next = await env.refresh(agent, [], agent.signal)
+  assert.equal(next.snapshot.plan.budgets.overageBytes, first.snapshot.plan.budgets.overageBytes)
+  assert.match(capabilityPlanTextFromMessage(next.message, agent.id, agent.session.snapshotEvents()), /Updated excess/)
+})
 
 test('real ToolRuntime preserves SDK output contracts and detects output-only changes during description recovery', async t => {
   const ctx = new Context()

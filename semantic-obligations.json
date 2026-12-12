@@ -678,6 +678,7 @@
         "immutable read model without runtime authority",
         "closed compiled members and empty shared loaders",
         "stable restored and refreshed plans",
+        "refresh messages identify changed selections and reuse verified same-session inventory across cold restore, with visible contract evidence required for incremental delivery",
         "persistent expanded and used API evidence",
         "ordered surface description deduplication",
         "bounded capability context accounting through formal surface replacement",

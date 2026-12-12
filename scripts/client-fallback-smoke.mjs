@@ -740,7 +740,7 @@ if (values.list) {
         assert.equal(await cell('tools.probe0', 'ptcPlusSessionCapabilityReceipt').innerText(),
           `${labels['capabilities.word.sessionRecord']} · ${labels['capabilities.word.unwritten']}`)
         assert.equal(await cell('tools.probe5', 'ptcPlusSessionCapabilityReceipt').innerText(),
-          `${labels['capabilities.word.sessionRecord']} · availability closed`)
+          `${labels['capabilities.word.sessionRecord']} · ${labels['capabilities.word.closed']}`)
         // A capability decides availability and disclosure; a server states its own
         // availability only, because a disclosure belongs to its members.
         const availabilityOf = id => panel.getByRole('combobox', { name: labels['capabilities.control.sessionEnabled'].replace('{name}', id), exact: true })

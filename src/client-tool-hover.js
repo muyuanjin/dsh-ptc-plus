@@ -3,6 +3,18 @@ import { useHoverIntent } from './client-hover-intent.js'
 const HOVER_DWELL_MS = 400
 const SCROLL_IDLE_MS = 350
 
+function scrollSourceHorizontally(event) {
+  // Some hosts already translate Shift + wheel to deltaX.
+  if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.deltaX !== 0
+    || !event.deltaY || !event.cancelable || event.defaultPrevented) return
+  const source = event.target.closest('.ptcPlusToolHoverScroll')
+  if (!source) return
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? source.clientWidth
+    : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? parseFloat(getComputedStyle(source).lineHeight) : 1
+  event.preventDefault()
+  source.scrollLeft += event.deltaY * unit
+}
+
 /** Presentation excerpt only; the expanded row retains the complete record. */
 export function toolHoverExcerpt(text, maxLines) {
   const prefix = text.slice(0, 1800).replace(/[\uD800-\uDBFF]$/, '')
@@ -144,6 +156,7 @@ export function createToolHover(React, createPortal) {
         if (!placeToolHover(anchor, preview, lastPointer.current)) dismiss()
       }
       place()
+      preview.addEventListener('wheel', scrollSourceHorizontally, { passive: false })
       const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(place) : null
       observer?.observe(anchor)
       observer?.observe(preview)
@@ -151,6 +164,7 @@ export function createToolHover(React, createPortal) {
       window.visualViewport?.addEventListener('resize', place)
       return () => {
         observer?.disconnect()
+        preview.removeEventListener('wheel', scrollSourceHorizontally)
         window.removeEventListener('resize', place)
         window.visualViewport?.removeEventListener('resize', place)
       }

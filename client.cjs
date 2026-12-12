@@ -3155,6 +3155,14 @@ function useHoverIntent(React32, open) {
 // src/client-tool-hover.js
 var HOVER_DWELL_MS = 400;
 var SCROLL_IDLE_MS = 350;
+function scrollSourceHorizontally(event) {
+  if (!event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || event.deltaX !== 0 || !event.deltaY || !event.cancelable || event.defaultPrevented) return;
+  const source = event.target.closest(".ptcPlusToolHoverScroll");
+  if (!source) return;
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? source.clientWidth : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? parseFloat(getComputedStyle(source).lineHeight) : 1;
+  event.preventDefault();
+  source.scrollLeft += event.deltaY * unit;
+}
 function toolHoverExcerpt(text, maxLines) {
   const prefix = text.slice(0, 1800).replace(/[\uD800-\uDBFF]$/, "");
   const lines = prefix.split(/\r\n|\r|\n/);
@@ -3285,6 +3293,7 @@ function createToolHover(React32, createPortal3) {
         if (!placeToolHover(anchor, preview2, lastPointer.current)) dismiss();
       };
       place();
+      preview2.addEventListener("wheel", scrollSourceHorizontally, { passive: false });
       const observer = typeof ResizeObserver === "function" ? new ResizeObserver(place) : null;
       observer?.observe(anchor);
       observer?.observe(preview2);
@@ -3292,6 +3301,7 @@ function createToolHover(React32, createPortal3) {
       window.visualViewport?.addEventListener("resize", place);
       return () => {
         observer?.disconnect();
+        preview2.removeEventListener("wheel", scrollSourceHorizontally);
         window.removeEventListener("resize", place);
         window.visualViewport?.removeEventListener("resize", place);
       };

@@ -214,6 +214,17 @@ await runBrowserCases(selected, async (browser, item) => {
       await page.waitForFunction(() => document.querySelector('.ptcPlusToolHoverScroll')?.scrollTop > 0, null, { timeout: 3000 })
       await page.mouse.wheel(150, 0)
       await page.waitForFunction(() => document.querySelector('.ptcPlusToolHoverScroll')?.scrollLeft > 0, null, { timeout: 3000 })
+      const position = () => scroll.evaluate(node => [node.scrollLeft, node.scrollTop])
+      const [left, top] = await position()
+      await page.keyboard.down('Shift')
+      try {
+        await page.mouse.wheel(0, 80)
+        assert.deepEqual(await position(), [left + 80, top], id + '/Shift wheel right')
+        await page.mouse.wheel(0, -80)
+        assert.deepEqual(await position(), [left, top], id + '/Shift wheel left')
+      } finally {
+        await page.keyboard.up('Shift')
+      }
       await page.mouse.wheel(0, 100000)
       await page.waitForFunction(() => {
         const node = document.querySelector('.ptcPlusToolHoverScroll')

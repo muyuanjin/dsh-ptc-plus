@@ -116,6 +116,74 @@ test('damaged reset metadata contracts once and preserves new computation across
   }
 })
 
+function childSession(id) {
+  const session = appendOnlySession(id, [{ seq: 0, type: 'subagent/descriptor', data: { mode: 'continuable' } }])
+  Object.assign(session.header, { origin: 'subagent', parentSession: 'owner' })
+  return session
+}
+
+test('concurrent children isolate names and recover the oldest idle worker without repeating effects', async t => {
+  const runtime = new SessionRuntime()
+  t.after(() => runtime.dispose())
+  const children = Array.from({ length: 6 }, (_, index) => childSession('child-' + index))
+  let effects = 0
+  const run = (index, call, program) => runRecordedCell(runtime, children[index], call, {
+    program, bindings: [{ global: 'tools', functions: { effect: async () => { effects++; return index } } }],
+  })
+  await Promise.all(children.map(async (_, index) => {
+    const result = await run(index, 'init', 'let x = await tools.effect(); return x')
+    assert.equal(result.value, index)
+  }))
+  const active = runtime.kernels.get(children[5].id)
+  for (const child of children.slice(0, 5)) await runtime.disposeAgent(child.id)
+  assert.equal(runtime.kernels.size, 5)
+  assert.equal(runtime.kernels.has(children[0].id), false)
+  await runtime.disposeSession(children[0].id, children[0])
+  assert.equal(await runtime.reserveContinuation(children[0]), false)
+  assert.equal(await runtime.reserveContinuation(children[1]), true)
+  await Promise.all(children.map(async (_, index) => {
+    assert.equal((await run(index, 'next', 'return ++x')).value, index + 1)
+  }))
+  assert.equal(runtime.kernels.get(children[5].id), active)
+  assert.equal(effects, 6)
+})
+
+test('idle expiration survives duplicate unload, failed cleanup and concurrent resumption', async t => {
+  const runtime = new SessionRuntime()
+  t.after(() => runtime.dispose())
+  const session = childSession('timeout')
+  const run = (call, program) => runRecordedCell(runtime, session, call, { program, bindings: [] })
+  await run('first', 'let x = 7')
+  const kernel = runtime.kernels.get(session.id)
+  const dispose = kernel.dispose.bind(kernel)
+  kernel.dispose = async () => { throw new Error('cleanup refused') }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await runtime.disposeAgent(session.id)
+  t.mock.timers.tick(299999)
+  await runtime.disposeSession(session.id, session)
+  assert.equal(await runtime.reserveContinuation(session, AbortSignal.abort()), false)
+  t.mock.timers.tick(1)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(await runtime.reserveContinuation(session), false)
+  kernel.dispose = dispose
+  assert.equal((await run('retry', 'return ++x')).value, 8)
+  await runtime.disposeAgent(session.id)
+  t.mock.timers.tick(300000)
+  assert.equal((await run('resume', 'return ++x')).value, 9)
+  const resumed = runtime.kernels.get(session.id)
+  await runtime.disposeAgent(session.id)
+  assert.equal(await runtime.reserveContinuation(session), true)
+  t.mock.timers.tick(300000)
+  assert.equal(resumed.disposed, false)
+  await runtime.disposeAgent(session.id)
+  t.mock.timers.tick(300000)
+  await resumed.retiring
+  assert.equal(resumed.disposed, true)
+  assert.equal((await run('live', 'return x')).value, 9)
+  t.mock.timers.tick(300000)
+  assert.equal(runtime.kernels.get(session.id).disposed, false)
+})
+
 test('a resumed child checks the source of bindings installed by earlier cold recovery', async t => {
   const events = [{ seq: 0, type: 'subagent/descriptor', data: { mode: 'continuable' } }]
   const session = appendOnlySession('cold-child', events)
@@ -262,7 +330,7 @@ test('a continuable child releases its parked worker on reset, parent disposal o
     await runtime.disposeAgent(session.id)
     await runtime.disposeSession(session.id)
     assert.equal(kernel.disposed, false)
-    assert.equal(await runtime.canContinue(session), true)
+    assert.equal(await runtime.reserveContinuation(session), true)
     if (boundary === 'parent') await runtime.disposeSession('parent')
     if (boundary === 'reset') await runtime.resetEnvironment(session)
     if (boundary === 'hidden') {
@@ -271,7 +339,7 @@ test('a continuable child releases its parked worker on reset, parent disposal o
     } else {
       assert.equal(runtime.kernels.has(session.id), false)
     }
-    assert.equal(await runtime.canContinue(session), false)
+    assert.equal(await runtime.reserveContinuation(session), false)
     assert.equal((await run('second', 'return typeof retained')).value, 'undefined', boundary)
     assert.equal(kernel.disposed, true)
   }

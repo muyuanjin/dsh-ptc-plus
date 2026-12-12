@@ -1378,7 +1378,13 @@ export function replayBindingNamespaces(namespaces, journal, limits, emptyArgsWi
   return changed ? next : namespaces
 }
 
+const MAX_IDLE_CHILDREN = 4
+const CHILD_IDLE_MS = 5 * 60_000
+
 export class SessionRuntime {
+  #idleChildren = new Map()
+  #continuableSessions = new WeakMap()
+
   constructor(config = {}, options = {}) {
     this.config = resolvedRuntimeConfig(config)
     this.kernels = new Map()
@@ -1469,13 +1475,18 @@ export class SessionRuntime {
     return kernel?.observe(expected, signal)
   }
 
-  async canContinue(session, signal) {
+  async reserveContinuation(session, signal) {
     const kernel = this.kernels.get(String(session.id))
     if (!kernel?.waitingForContinuation) return false
     try {
       const log = await this.readSessionLog(session, signal)
-      return !this.disposed && !signal?.aborted && this.kernels.get(String(session.id)) === kernel
-        && matchesContinuation(kernel, session, log)
+      const id = String(session.id)
+      if (this.disposed || signal?.aborted || this.kernels.get(id) !== kernel
+        || !matchesContinuation(kernel, session, log)) return false
+      // Hold the worker through model latency. The first cell still checks provenance.
+      this.#cancelIdleTimer(id)
+      this.#continuableSessions.set(session, kernel.continuationParent)
+      return true
     } catch {
       return false
     }
@@ -1517,6 +1528,10 @@ export class SessionRuntime {
         : this.disposed ? 'PTC runtime disposed' : 'PTC session disposed' } })
     try {
       sessionLog = sessionContext?.sessionLog ?? await this.readSessionLog(session, request.signal)
+      const previous = this.kernels.get(sessionId)
+      if (previous?.retiring || previous?.retryRetirement) {
+        await (previous.retiring ?? this.#retire(sessionId, previous))
+      }
       if (aborted()) return abortResult()
       if (persistedCallSeq !== undefined
         && !isCanonicalSequence(persistedCallSeq)) {
@@ -1553,7 +1568,7 @@ export class SessionRuntime {
         kernel = undefined
       } else {
         kernel.session = session
-        kernel.waitingForContinuation = false
+        this.#unpark(sessionId, kernel)
       }
     }
     if (kernel === undefined) {
@@ -1594,6 +1609,7 @@ export class SessionRuntime {
       this.kernels.set(sessionId, kernel)
     }
     if (parent && sourceCallSeq !== undefined) {
+      this.#continuableSessions.set(session, parent)
       kernel.continuationParent = parent
       kernel.continuationSources ??= new Map()
       const calls = comparableVisibleCalls(sessionEvents(sessionLog), new Set([sourceCallSeq]))
@@ -1674,32 +1690,69 @@ export class SessionRuntime {
     this.disposedSessions.delete(id)
   }
 
-  async disposeSession(sessionId) {
+  async disposeSession(sessionId, session) {
     const id = String(sessionId)
     // DSH unloads a continuable child's session between activations.
-    if (this.#retainContinuation(id)) return
-    this.disposedSessions.add(id)
+    const retained = this.#retainContinuation(id)
+    if (retained) return retained
+    // The Agent may already have been evicted before DSH unloads the Session.
+    const parent = this.#continuableSessions.get(session)
+    if (!parent || this.disposedSessions.has(parent)) this.disposedSessions.add(id)
     return this.#releaseKernel(id)
   }
 
   /** A continuable child can outlive an individual Agent activation. */
   async disposeAgent(sessionId) {
-    if (this.#retainContinuation(String(sessionId))) return
-    return this.#releaseKernel(String(sessionId))
+    const id = String(sessionId)
+    return this.#retainContinuation(id) || this.#releaseKernel(id)
   }
 
   #retainContinuation(id) {
     const kernel = this.kernels.get(id)
     if (!kernel?.continuationParent || kernel.active || kernel.disposed || !kernel.client.worker
       || kernel.unsettledCells || this.disposedSessions.has(kernel.continuationParent)) return false
+    if (this.#idleChildren.has(id)) return Promise.resolve()
     kernel.waitingForContinuation = true
-    return true
+    const timer = setTimeout(() => {
+      // Failed disposal stays owned by the runtime for retry on reuse or shutdown.
+      this.#retire(id, kernel).catch(() => {})
+    }, CHILD_IDLE_MS)
+    timer.unref()
+    this.#idleChildren.set(id, timer)
+    if (this.#idleChildren.size > MAX_IDLE_CHILDREN) {
+      const oldest = this.#idleChildren.keys().next().value
+      return this.#retire(oldest, this.kernels.get(oldest))
+    }
+    return Promise.resolve()
+  }
+
+  #cancelIdleTimer(id) {
+    clearTimeout(this.#idleChildren.get(id))
+    this.#idleChildren.delete(id)
+  }
+
+  #unpark(id, kernel) {
+    this.#cancelIdleTimer(id)
+    kernel.waitingForContinuation = false
+  }
+
+  #retire(id, kernel) {
+    this.#unpark(id, kernel)
+    // Eviction leaves session history and incoming submissions intact.
+    kernel.retiring = kernel.dispose().then(() => {
+      if (this.kernels.get(id) === kernel) this.kernels.delete(id)
+    }, error => {
+      kernel.retiring = undefined
+      kernel.retryRetirement = true
+      throw error
+    })
+    return kernel.retiring
   }
 
   async #releaseKernel(id) {
     for (const [childId, child] of this.kernels) {
       if (child.continuationParent !== id || !child.waitingForContinuation) continue
-      child.waitingForContinuation = false
+      this.#unpark(childId, child)
       await this.#releaseKernel(childId)
     }
     for (const admission of this.preparingCells) {
@@ -1711,10 +1764,11 @@ export class SessionRuntime {
     const kernel = this.kernels.get(id)
     this.pendingNoops.delete(id)
     if (kernel === undefined) return
+    this.#unpark(id, kernel)
     // The entry survives a failed dispose so a repeated dispose reports the same
     // unreclaimed instance instead of appearing to succeed.
     await kernel.dispose()
-    this.kernels.delete(id)
+    if (this.kernels.get(id) === kernel) this.kernels.delete(id)
   }
 
   dispose() {
@@ -1733,6 +1787,7 @@ export class SessionRuntime {
     this.preparingCells.clear()
     const entries = [...this.kernels]
     const results = await Promise.allSettled(entries.map(async ([id, kernel]) => {
+      this.#unpark(id, kernel)
       await kernel.dispose()
       this.kernels.delete(id)
     }))

@@ -244,7 +244,7 @@
         "per-cell inspect output order and non-enumerable compiler scratch storage (test/kernel-worker-settlement.test.js)",
         "descriptor behavior",
         "a verified child continuation corrects the Host startup reminder while preserving deferred output and reset boundaries (test/context-host-contract.test.js, test/session-runtime-dispose.test.js)",
-        "continuable child closures follow updated arrays across Host messages and retire on reset, parent disposal or hidden source (test/context-host-contract.test.js, test/session-runtime-dispose.test.js)",
+        "continuable child closures follow updated arrays across Host messages and retire on idle timeout, capacity eviction, reset, parent disposal or hidden source with journal recovery after eviction (test/context-host-contract.test.js, test/session-runtime-dispose.test.js)",
         "agent replacement retains verified volatile values and accepted edits without redispatching effects (test/session-rejected-edit-recovery.test.js, test/plugin-lifecycle.test.js)",
         "partial volatile recovery names missing bindings while retaining transferable values (test/plugin-volatile-restore.test.js)",
         "volatile checkpoint rejection preserves live state and reports recorded cause without unconditional restore",

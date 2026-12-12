@@ -30,4 +30,4 @@ An explicit reset survives persisted cold recovery and fork without reviving ear
 
 ## Continuable children
 
-DSH can unload the Agent and Session between activations of a continuable child. The session runtime retains an idle worker for that child under its parent. Resumption checks the session header, continuable descriptor and prior visible call sources. A mismatch retires the worker before ordinary recovery. Explicit reset and parent disposal release parked workers. A cold restart restores only journal-proved computation.
+DSH can unload the Agent and Session between activations of a continuable child. The session runtime retains an idle worker for that child under its parent. Each runtime keeps the four most recently parked children for up to five minutes each to bound idle process retention. Eviction preserves journal recovery and leaves active computations alone. Resumption checks the session header, continuable descriptor and prior visible call sources. A mismatch retires the worker before ordinary recovery. Explicit reset and parent disposal release parked workers. A cold restart restores only journal-proved computation.

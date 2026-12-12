@@ -874,7 +874,7 @@ function applyEditableSlots(definition, promptText, slotPatches) {
         + suffix + '\n</system-reminder>'
       const index = decision.messages.findIndex(message => message.source?.kind === 'ptc-mode'
         && message.content?.length === 1 && message.content[0].type === 'text' && message.content[0].text === startup)
-      if (index < 0 || !await sessions.canContinue(agent.session, signal) || !active) return decision
+      if (index < 0 || !await sessions.reserveContinuation(agent.session, signal) || !active) return decision
       // Preserve the proposed ID so DSH can acknowledge delivery on session/event.
       const messages = [...decision.messages]
       messages[index] = { ...messages[index], content: [{ ...messages[index].content[0],
@@ -1035,7 +1035,7 @@ function applyEditableSlots(definition, promptText, slotPatches) {
       return sessions.disposeAgent(sessionId(agent) ?? String(agent.id))
     },
     disposeSession(session) {
-      return sessions.disposeSession(String(session.id))
+      return sessions.disposeSession(String(session.id), session)
     },
     async dispose() {
       active = false

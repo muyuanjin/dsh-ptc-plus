@@ -102,7 +102,7 @@ export function initialInjections(events, cwd) {
     return [{
       seq: event.seq,
       source: sourceLabel(event.data?.source),
-      ...(capability?.form === 'capability-plan' && capability.enabled === true
+      ...(capability?.form === 'capability-plan'
         ? { treatment: 'capability-environment', capabilitySettings: capability.settings } : {}),
       chars: text.length,
       bytes: Buffer.byteLength(text),
@@ -358,17 +358,25 @@ export function assertTrajectoryInvariants(events, expected, audits) {
   const { calls, results, finalAnswer, finalTurn, timeline } = facts
   const expectedPersona = neutralPersona.replace('{{model}}', expected.model)
   if (!system.startsWith(expectedPersona)) failures.push('system prompt does not start with the neutral A/B persona')
+  const expectsPlan = expected.variant === 'plugin' && (expected.capabilityManagementEnabled === true
+    || expected.capabilitySettings?.contextEnabled !== undefined)
   if (injections.length === 0 || injections.some(item => !isRuntimeContextSource(item.source)
-    && !(expected.variant === 'plugin' && expected.capabilityManagementEnabled === true
-      && item.treatment === 'capability-environment'))) {
+    && !(expectsPlan && item.treatment === 'capability-environment'))) {
     failures.push('unexpected initial context sources: ' + (injections.map(item => item.source).join(', ') || '(none)'))
   }
-  const treatmentCount = injections.filter(item => item.treatment === 'capability-environment').length
-  if (treatmentCount !== (expected.variant === 'plugin' && expected.capabilityManagementEnabled === true ? 1 : 0)) {
+  const treatments = injections.filter(item => item.treatment === 'capability-environment')
+  const treatmentCount = treatments.length
+  for (const snapshot of contextAudit.snapshots ?? []) {
+    if (snapshot.sections.some(section => section.name === 'tools:ptc-plus-capability-plan')
+      && (snapshot.form !== 'capability-plan' || !treatments.some(item => item.seq === snapshot.seq))) {
+      failures.push('unexpected capability plan outside the validated initial treatment')
+    }
+  }
+  if (treatmentCount !== (expectsPlan ? 1 : 0)) {
     failures.push('initial capability plan does not match resolved capability management configuration')
   }
-  if (treatmentCount && injections.some(item => item.treatment === 'capability-environment'
-    && !isDeepStrictEqual(item.capabilitySettings, expected.capabilitySettings))) {
+  if (treatments.some(item => item.capabilitySettings.enabled !== expected.capabilityManagementEnabled
+    || !isDeepStrictEqual(item.capabilitySettings, expected.capabilitySettings))) {
     failures.push('initial capability plan settings do not match resolved capability configuration')
   }
   const prompts = userPrompts(events)

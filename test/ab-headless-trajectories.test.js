@@ -19,6 +19,7 @@ import {
   computeMetrics,
   hashFixtureTree,
   initialInjections,
+  loadTasks,
   materializeFixture,
   parseConfigDump,
   readFixtureManifest,
@@ -27,7 +28,8 @@ import {
   validateConfigPair,
 } from '../scripts/ab-headless-trajectories.mjs'
 import { orderCanaryFirst, runCanaryThenConcurrent } from '../scripts/acceptance-orchestration.mjs'
-import { collectTrajectoryFacts, machineBudgetFailures, MACHINE_BUDGET_KEYS, pendingBlindApproval } from '../scripts/acceptance-contract.mjs'
+import { resolveConfig } from '../internal/runtime-config.js'
+import { auditRuntimeContexts, collectTrajectoryFacts, machineBudgetFailures, MACHINE_BUDGET_KEYS, pendingBlindApproval } from '../scripts/acceptance-contract.mjs'
 import { aggregateTrajectories, trajectoryDelta } from '../scripts/ab-trajectory-report.mjs'
 import { cleanupOwnedPath } from '../scripts/headless-host.mjs'
 import { apply as observeToolResults, readEvaluationToolResults } from '../scripts/evaluation-tool-results.mjs'
@@ -36,6 +38,53 @@ import { capabilityConfiguration, createCapabilityEnvironment } from '../interna
 
 const persona = 'You are a coding agent powered by the {{model}} model.'
 const runtime = { toolsMode: 'ptc', permissionMode: 'danger-full-access' }
+
+test('audits the delivered plan even when capability management is off', async () => {
+  const tasks = await loadTasks(fileURLToPath(new URL('../scripts/ab-trajectory-tasks.json', import.meta.url)))
+  for (const options of [{}, { capabilityStatistics: '{"enabled":true,"windowSize":100}' },
+    { capabilityRecoveryEnabled: true }, { capabilityContextEnabled: false }, { capabilityManagementEnabled: true }]) {
+    const config = resolveConfig(options)
+    const session = Session.create('ab-matrix')
+    const services = createFixtureSessionServices()
+    services.remember(session)
+    const env = createCapabilityEnvironment({ ctx: { sessionQuery: services.sessionQuery }, config,
+      toolSchemasForAgent: () => [] })
+    const agent = { id: session.id, session }
+    await env.prepare(agent, [])
+    const accepted = await env.preStep({ agent }, async () => ({ kind: 'enter', messages: [] }))
+    for (const message of accepted.messages) session.append('user/message', message, { surfaceOp: 'append' })
+    const events = [{ type: 'session', id: session.id }, ...session.snapshotEvents(), { type: 'request/header', seq: 100 }]
+    const injections = initialInjections(events, 'workspace')
+    assert.equal(injections.length, 1)
+    assert.equal(injections[0].treatment, 'capability-environment')
+    assert.deepEqual(injections[0].capabilitySettings, capabilityConfiguration(config))
+    const runtime = tasks[0].runtimeContexts.plugin
+    const expected = { variant: 'plugin', capabilityManagementEnabled: config.capabilityManagementEnabled,
+      capabilitySettings: capabilityConfiguration(config), model: 'model', cwd: 'workspace' }
+    const check = history => assertTrajectoryInvariants(history, expected, {
+      headerAudit: { failures: [], headers: [] }, systemAudit: { failures: [], system: '' },
+      injections: initialInjections(history, 'workspace'), contextAudit: auditRuntimeContexts(history, runtime),
+      facts: { failures: [], calls: new Map(), results: new Map(), finalAnswer: 'done', timeline: [] },
+    }).failures.filter(item => /capability plan|malformed PTC/.test(item))
+    assert.deepEqual(check(events), [])
+    const late = structuredClone(events)
+    late.at(-1).seq = 0
+    assert.match(check(late).join(), /outside the validated/)
+    const forged = structuredClone(events)
+    forged.find(event => event.type === 'user/message').data.content[0].text += 'extra'
+    assert.match(check(forged).join(), /malformed PTC/)
+    const limited = { ...runtime, allowed: [{ ...runtime.allowed[0], maxChars: 1 }] }
+    assert.match(auditRuntimeContexts(events, limited).failures.join(), /budget is 1/)
+    if (config.capabilityManagementEnabled) continue
+    if (config.capabilityContextEnabled) assert.equal(injections[0].chars, 99)
+    for (const { runtimeContexts } of tasks) {
+      const audit = auditRuntimeContexts(events, runtimeContexts.plugin)
+      assert.deepEqual(audit.failures, [])
+      assert.equal(audit.totalMessageChars, injections[0].chars)
+      assert.match(auditRuntimeContexts(events, runtimeContexts.baseline).failures.join(), /disallowed/)
+    }
+  }
+})
 
 test('permits only validated enabled capability plans matching the resolved A/B treatment', async () => {
   const session = Session.create('capability-ab-treatment')

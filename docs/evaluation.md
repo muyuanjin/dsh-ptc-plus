@@ -25,6 +25,18 @@ Each runner reads its own configuration-only variable; the names are not interch
 
 Inspect only redacted session-log and report artifacts, and record model usage without request headers or credential material. Both commands invoke the configured model and consume quota when run without their configuration-only setting.
 
+## Windows OpenCode Go pilot
+
+For a small sample, use Windows Node with the locked development dependencies and a Windows DSH headless profile that already declares the selected OpenCode Go model and the `OPENCODE_GO_API_KEY` environment reference. Keep the variable in Windows. Run the following preflight from the repository in PowerShell. Replace the model ID if the profile no longer lists it. Check actual pricing before authorizing a run.
+
+```powershell
+npm run test:ab:go -- ox-alpha-free
+```
+
+With explicit model authorization, append `--run` to the same command. The pilot creates a temporary DSH home, selects one model on the public OpenCode Go endpoint, generates a fresh routing header and runs the A/B configuration-only phase. Live mode repeats the shared configuration checks and runs the complete keyless verification before the canary. A failed canary stops the sample. There is no model fallback or automatic resampling.
+
+The pilot selects package name, minimum runtime and static import from the tracked fixture tasks, one pair each, sequentially. Up to six root sessions can make multiple requests. Review the redacted analysis under `artifacts/ab-trajectories/` locally. Separate the transport canary, ordinary task and language probe in any interpretation. The small sample cannot establish general savings or replace blind review.
+
 ## Stable ordinary-task A/B fixture
 
 `npm run test:ab` uses a versioned, zero-dependency Node.js fixture as the primary ordinary-task workload. The fixture lives in `fixtures/ab-node-project-v1` and is copied independently into each arm workspace. Both arms receive byte-identical working trees, the same deterministic Git history, and the same deterministic uncommitted dirty state prepared by the runner.

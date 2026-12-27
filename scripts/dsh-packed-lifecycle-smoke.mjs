@@ -1,3 +1,4 @@
+import { sdkDeclarations } from './sdk-declarations.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -122,7 +123,7 @@ try {
     assert.deepEqual(assembly.tools.map(tool => tool.name), ['run_code'])
     const prompt = JSON.stringify({ sections: assembly.sections, tools: assembly.tools })
     const editorSdk = assembly.sections.find(section => section.name === 'tools:sdk')?.text
-    assert.match(editorSdk, /edit_run_code: \{/)
+    assert.match(sdkDeclarations(editorSdk).get('edit_run_code'), /^\{/)
     for (const [field, type] of [['old_string', 'string'], ['new_string', 'string'],
       ['pattern', 'string'], ['flags', 'string'], ['replacement', 'string'],
       ['expected_matches', 'number'], ['accepted', 'boolean'], ['scheduled', 'boolean']]) {
@@ -366,11 +367,18 @@ try {
   await scopes.at(-1).dispose()
   agent = await makeAgent()
   const afterCancellation = await invoke('run_code', 'packed-after-cancel', {
-    code: 'return [typeof shared,typeof cancelledShared]', description: 'Observe contracted state after cancellation and agent recreation',
+    code: 'return [shared,typeof cancelledShared,typeof current,typeof earlier,typeof loadEarlier]', description: 'Observe contracted state after cancellation and agent recreation',
   })
   assert.equal(afterCancellation.isError, false, JSON.stringify(afterCancellation))
-  assert.deepEqual(afterCancellation.value.result, ['undefined', 'undefined'])
-  assert.equal(afterCancellation.meta.dshPtcPlus.diagnostics.filter(item => item.code === 'PTC-R002').length, 1)
+  // Only the recorded echo establishes shared after contraction. Both
+  // subsequent increments ran in cells with unrecorded filesystem inputs.
+  assert.deepEqual(afterCancellation.value.result, [40, 'undefined', 'undefined', 'undefined', 'undefined'])
+  const contractions = afterCancellation.meta.dshPtcPlus.diagnostics.filter(item => item.code === 'PTC-R002')
+  // The discarded suffix and the unrecorded names of a partially restored
+  // cell are separate losses. Each is disclosed once on this first request.
+  assert.equal(contractions.length, 2, JSON.stringify(contractions))
+  assert.match(contractions[0].message, /\(current\)/)
+  assert.match(contractions[1].message, /\(earlier, loadEarlier\)/)
   const newAfterCancellation = await invoke('run_code', 'packed-new-after-cancel', {
     code: 'let cancellationContinuation=7; return cancellationContinuation', description: 'Continue computation after cancellation recovery',
   })
@@ -379,7 +387,7 @@ try {
   assert.equal(newAfterCancellation.meta.dshPtcPlus.diagnostics.filter(item => item.code === 'PTC-R002').length, 0)
   assert.equal(nativeCalls, 1, 'cancellation recovery cannot redispatch earlier effects')
   record('cancelled-editor-agent-recreation', { passed: true, derivedDispatches: 0,
-    unreconstructableBindingsDiscarded: true, recoveryNotices: 1, continuationValue: 7, redispatchedEffects: 0 })
+    recoveredShared: 40, unreconstructableBindingsDiscarded: true, recoveryNotices: contractions.length, continuationValue: 7, redispatchedEffects: 0 })
   session.append('turn/end', { turn: 1, reason: { kind: 'completed' } })
   await sessions.flush(session)
   await scopes.at(-1).dispose()
@@ -396,6 +404,20 @@ try {
   detach = sessions.enter(session); sessions.announce(session)
   agent = await makeAgent(); step = 0
   session.append('turn/start', { turn })
+  const beforeThrow = await invoke('run_code', 'throw-setup', {
+    code: 'let beforeThrow = 1; return beforeThrow', description: 'Initialize the edit target',
+  })
+  assert.equal(beforeThrow.isError, false, JSON.stringify(beforeThrow))
+  const throwingEditor = await invoke('run_code', 'throw-editor', {
+    code: 'await tools.edit_run_code({ edits: [{ old_string: "= 1", new_string: "= 2" }] }); throw new Error("root failed")',
+    description: 'Throw after accepting an edit',
+  })
+  assert.equal(throwingEditor.isError, true)
+  assert.match(throwingEditor.error.message, /root failed/)
+  assert.ok(throwingEditor.meta?.dshPtcPlusPostEdit)
+  assert.ok(throwingEditor.content.some(block => block.type === 'text' && block.text === '2'))
+  assert.match(JSON.stringify(throwingEditor.content), /edit_run_code settled/)
+  assert.doesNotMatch(JSON.stringify(throwingEditor.content), /temporary environment/)
   const policySetup = await invoke('run_code', 'policy-setup', {
     code: 'let policyValue=1; return policyValue', description: 'Initialize result-policy computation',
   })

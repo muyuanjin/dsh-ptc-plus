@@ -1,3 +1,4 @@
+import { hasToolsSdk } from './sdk-declarations.mjs'
 import { resolveConfig } from '../internal/runtime-config.js'
 import { capabilityConfiguration, readCapabilityContextMessage } from '../internal/capability-environment.js'
 import { createHash, randomUUID } from 'node:crypto'
@@ -496,7 +497,7 @@ export function analyzeSession(events, expected) {
       runCodeSchemaChars: JSON.stringify((header?.tools ?? [])[0] ?? {}).length,
       toolsSha256: sha256(normalizedForWorkspace(JSON.stringify(header?.tools ?? []), expected.cwd)),
       hasReplSdk: /declare const repl:/.test(system),
-      hasToolsSdk: /declare const tools:/.test(system),
+      hasToolsSdk: hasToolsSdk(system),
       hasCapabilitiesSdk: /declare const capabilities:/.test(system),
       hasCodeSdk: /declare const code:/.test(system),
       injections,

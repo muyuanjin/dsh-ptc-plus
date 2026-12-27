@@ -1,3 +1,4 @@
+import { sdkDeclarations } from '../scripts/sdk-declarations.mjs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { projectProgramSdk } from '../internal/sdk-projection.js'
@@ -30,7 +31,7 @@ test('retains the native SDK editor member and typed fields across language proj
       type: 'object', properties: { file_path: { type: 'string' } }, required: ['file_path'],
     }, output: { type: 'string' } },
   ])
-  assert.match(sdk, /edit_run_code: \{/)
+  assert.match(sdkDeclarations(sdk).get('edit_run_code'), /^\{/)
   for (const field of ['old_string', 'new_string', 'accepted', 'scheduled']) {
     assert.match(sdk, new RegExp(field))
   }
@@ -39,8 +40,8 @@ test('retains the native SDK editor member and typed fields across language proj
     const fence = sdk.indexOf('```ts\n')
     const projectedFence = projected.indexOf('```ts\n')
     assert.equal(projected.slice(projectedFence), sdk.slice(fence))
-    assert.match(projected, /edit_run_code: \{/)
-    assert.match(projected, /read: \{/)
+    assert.match(sdkDeclarations(projected).get('edit_run_code'), /^\{/)
+    assert.match(sdkDeclarations(projected).get('read'), /^\{/)
     assert.equal(projectProgramSdk(projected, { languageSemantics }), projected)
   }
 })

@@ -214,9 +214,9 @@ test('dispatch submits one accepted call on a registry host and one batch on an 
 test('nested registry dispatch preserves the real parent, root and step admission through Host policy', async t => {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  new SystemPrompt(ctx, { includeHarnessIdentity: false })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false }))
   new ToolRuntime(ctx)
-  const parent = Symbol('active-root')
+  const parent = { token: Symbol('active-root'), host: undefined }
   const seen = []
   let executions = 0
   const transport = defineTool({ name: RUN_CODE, description: 'Run a derived cell.', parameters: {},
@@ -238,7 +238,7 @@ test('nested registry dispatch preserves the real parent, root and step admissio
     assert.equal(exec.parent, parent)
     assert.equal(exec.toolStep, toolStep)
     assert.equal(typeof exec.token, 'symbol')
-    assert.notEqual(exec.token, parent)
+    assert.notEqual(exec.token, parent.token)
   }
   assert.equal(seen[0], seen[1])
   assert.equal(seen[1], seen[2])

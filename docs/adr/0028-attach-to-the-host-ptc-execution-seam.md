@@ -130,6 +130,16 @@ result policy. A binding result issued
 as `PtcInspectableValue` contributes its canonical JSON value to the worker and
 journal. Native provider delegation retains the host's own output contract.
 
+An output-block Host can reserve a retained environment for the duration of
+its program call. A nested call during that reservation receives a temporary
+environment. The bridge therefore waits for the original tool execution to
+settle before dispatching an accepted edit. It still uses the admitted root,
+parent token and signal. The derived result and contexts reach the outer
+result policy before settlement. If the accepting cell throws, its error
+remains primary and the receipt accompanies the derived presentation.
+A cancelled edit cannot start a revision. Providers with only the runtime
+callback keep settlement at the end of that callback.
+
 The bridge retains call-local settlement isolation, native canonical values,
 output limits, original callback receivers, and descriptor/ownership restoration
 on rollback or disposal. DSH continues to own validation, policy, approval,

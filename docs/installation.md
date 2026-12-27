@@ -2,11 +2,13 @@
 
 PTC Plus requires Node.js `^22.19.0 || >=24.0.0` and targets the latest available DSH release with TypeScript PTC mode. The runtime must also meet the selected Host's own Node.js requirement, which may be stricter than the plugin's range. Historical interface branches are retained through capability detection, without promising a fully verified earlier Host installation; when both generations expose competing presentation evidence, the current DSH contract wins. DSH checks the declared compatibility range before loading the plugin; runtime interface selection follows those live extension surfaces.
 
-The package declares `engines.dsh: ">=0.2.1-0 <0.2.3"` for DSH's plugin compatibility preflight. DSH evaluates that range, including prereleases, before loading the plugin. Public capability checks and packed Host contracts establish integration within the range. Host-owned service packages are peers of the plugin. DSH releases supply their own PTC presentation package, so the PTC tool executor and PTC root registry packages are optional peers.
+DSH checks [the plugin’s `engines.dsh` range](../package.json) before loading it, including on prerelease builds. Public capability checks and packed Host contracts establish integration within the range. Host-owned service packages are peers of the plugin. DSH releases supply their own PTC presentation package, so the PTC tool executor and PTC root registry packages are optional peers.
 
 The worker uses the Host's Node executable. Startup verifies native REPL framing, imports, syntax failures, synchronous throws, awaited rejections, and original return values. The adapter combines public eval callbacks with domain error events before REPL formatting; a source-end witness distinguishes empty completion from falsy rejection. A failed or timed-out probe reports a runtime prerequisite failure before user code executes. The plugin engine range and the Host's engine range are separate requirements; CI exercises Node 22.19, 24, and 26, without claiming that untested future releases have already passed.
 
 Install the plugin into the profile that actually runs the target DSH surface. Do not assume a profile named `default` is active.
+
+DSH `0.4.0-rc.1` requires Node.js `^24.22.3 || >=26.13.1`. Use PTC Plus `0.5.11` or later with this Host and restart DSH after upgrading.
 
 DSH `0.2.2-rc.5` requires Node.js `>=24.9.0`. The `0.2.3-alpha.4` prerelease requires Node.js `^24.22.3 || >=26.13.1`. Both official npm distributions pass the packed local session execution, cold-fork recovery, and provider handback checks on Node.js 24.22.3. The experiment that runs tools through SSH is outside these checks.
 
@@ -14,7 +16,7 @@ DSH `0.2.2-rc.5` requires Node.js `>=24.9.0`. The `0.2.3-alpha.4` prerelease req
 
 | Component | Current contract |
 | --- | --- |
-| DeepSeek Harness | `engines.dsh: ">=0.2.1-0 <0.2.3"`; DSH owns version preflight, while live public extension checks and packed Host contracts establish integration |
+| DeepSeek Harness | `engines.dsh: ">=0.2.1-0 <0.2.4 \|\| >=0.3.0-alpha.1 <0.3.1 \|\| >=0.4.0-alpha.3 <0.4.1"`; DSH owns version preflight, while live public extension checks and packed Host contracts establish integration |
 | Runtime | DSH TypeScript PTC mode; cells currently accept modern JavaScript syntax |
 | Node.js | `^22.19.0 || >=24.0.0` |
 | Platforms | Windows CLI/Desktop and Linux CLI/Web verified locally; macOS package tests and import smoke run in CI, while live DSH integration and Desktop require release-time smoke testing |
@@ -71,7 +73,7 @@ Each scope accepts one root. The adapter mounts DSH's official `PtcToolRegistry`
 Use this form after the selected version is available from the npm registry:
 
 ```sh
-dsh plugin --profile <profile> add dsh-ptc-plus@0.5.6
+dsh plugin --profile <profile> add dsh-ptc-plus@0.5.11
 dsh --profile <profile> --dump-config
 ```
 
@@ -108,7 +110,7 @@ pnpm dsh --profile <profile> --dump-config
 
 ```sh
 npm pack
-dsh plugin --profile <profile> add /absolute/path/to/dsh-ptc-plus-0.5.3.tgz
+dsh plugin --profile <profile> add /absolute/path/to/dsh-ptc-plus-0.5.11.tgz
 dsh --profile <profile> --dump-config
 ```
 
@@ -176,7 +178,7 @@ dsh plugin add github:muyuanjin/dsh-ptc-plus#main
 dsh --dump-config
 ```
 
-After an npm release, the package spec may instead be `dsh-ptc-plus@0.5.6`. For a local package, use its absolute tarball path. Restart DSH Desktop after installation. Linux Desktop is not a current DSH Desktop release target; use DSH CLI/Web on Linux.
+After an npm release, the package spec may instead be `dsh-ptc-plus@0.5.11`. For a local package, use its absolute tarball path. Restart DSH Desktop after installation. Linux Desktop is not a current DSH Desktop release target; use DSH CLI/Web on Linux.
 
 ## Upgrades
 

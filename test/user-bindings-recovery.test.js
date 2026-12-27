@@ -31,7 +31,7 @@ const codeOnlyAssembly = state => ({
 /** Run one inspection against a Host whose tools are registered and whose transport is PTC. */
 async function withModelSchemaHost(run) {
   const ctx = new Context()
-  new SystemPrompt(ctx, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+  new SystemPrompt(ctx, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   // A PTC-mode executor describes its transport from the runtime it dispatches into.
   ctx.effect(() => ctx.provide('ptcRuntime', createFixtureExecutionProvider({
     language: 'typescript', isolation: 'worker-thread',

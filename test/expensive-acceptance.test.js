@@ -553,6 +553,26 @@ test('requires acceptance source groups to land in distinct cells', () => {
   assert.match(report.failures.join('\n'), /required source cell group is missing/)
 })
 
+test('SDK requirements check declared members across Host formats and ignore prose examples', () => {
+  for (const sdk of [
+    'interface ToolArgsMap {\n  edit_run_code: {};\n  "read-file": {\n    write: boolean;\n  };\n}\ndeclare const tools: {}',
+    'tools.edit_run_code: (args: {}) => Promise<boolean>\n```\n\n```ts\ntools["read-file"]: (args: {\n  write: boolean;\n}) => Promise<string>',
+  ]) {
+    const events = acceptanceEvents()
+    const { header } = events.find(event => event.type === 'request/header').data
+    header.system = header.system.replace('declare const tools: {}',
+      'Example: tools.write({})\n```ts\n' + sdk + '\n```')
+    const inspect = expect => inspectLog(events, { id: 'sdk', title: 'SDK', task: 'task', expect },
+      { provider: 'provider', model: 'model', cwd: 'X:\\fixture\\workspace' })
+    const accepted = inspect({ sdkIncludes: ['edit_run_code', 'read-file'], sdkExcludes: ['write'] })
+    assert.equal(accepted.prompt.hasToolsSdk, true)
+    assert.deepEqual(accepted.failures, [])
+    const rejected = inspect({ sdkIncludes: ['write'], sdkExcludes: ['edit_run_code'] })
+    assert.ok(rejected.failures.includes('program SDK omits required tool write'))
+    assert.ok(rejected.failures.includes('program SDK declares forbidden tool edit_run_code'))
+  }
+})
+
 test('enforces declared system literals and rejects forbidden model-visible text', () => {
   const accepted = inspectLog(acceptanceEvents(), {
     id: 'system-literals', title: 'System literals', task: 'task',

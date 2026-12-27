@@ -1,3 +1,4 @@
+import { sdkMembers } from '../scripts/sdk-declarations.mjs'
 import * as ptcRoot from '../internal/ptc-root-adapter.js'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import * as sessionPersistenceJsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
@@ -33,7 +34,6 @@ import * as skillTool from '@deepseek-ai/dsh-tool-skill'
 import * as subagentTool from '@deepseek-ai/dsh-tool-subagent'
 import { ToolRuntime, defineTool } from '@deepseek-ai/dsh-tools'
 import { createFixtureExecutionProvider } from './host-fixture.js'
-import { appendRunCodeCall, appendRunCodeResult } from './plugin-fixture.js'
 import * as ptcPlus from '../index.js'
 import { CapabilityStatisticsStore } from '../internal/capability-statistics-store.js'
 import { readCapabilityCommandReceipt } from '../internal/capability-command-receipt.js'
@@ -187,20 +187,24 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
         get: async entry => ({ ...entry, content: 'Fixture body' }) }
       }))
     }
-    const requests = []
+    const childRequests = []
     const cells = []
+    const parentCalls = []
     async function* stream(options) {
-      requests.push(options)
-      if (cells.length) {
-        const call = { id: `continuation-${requests.length}`, type: 'tool-call', name: 'run_code',
+      const child = options.sessionId !== owner.agent.session.id
+      if (child) childRequests.push(options)
+      const call = child
+        ? cells.length && { id: `continuation-${childRequests.length}`, type: 'tool-call', name: 'run_code',
           arguments: JSON.stringify({ code: cells.shift(), description: 'Continue the child calculation' }) }
+        : parentCalls.shift()
+      if (call) {
         yield { type: 'tool-call-delta', index: 0, id: call.id, name: call.name, argumentsDelta: call.arguments }
         yield { type: 'block-end', index: 0, block: call }
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
         return
       }
       yield { type: 'text-delta', index: 0, text: 'fixture answer' }
-      if (incompleteSkills) { skillsComplete = false; skillControl.invalidate() }
+      if (child && incompleteSkills) { skillsComplete = false; skillControl.invalidate() }
       yield { type: 'finish', reason: { kind: 'stop' } }
     }
     ctx.effect(() => ctx.provide('llm', { async prepareCall(config) { return { config, stream, adapterDefaults: {} } }, stream }))
@@ -236,18 +240,19 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
     ctx.on('agent/error', payload => errors.push(payload.error))
     const owner = await ctx.agents.create({ sessionId: `delegating-parent-${statisticsEnabled}`, meta: { cwd: root },
       agentOptions: { provider: 'fixture', model: 'fixture' } })
+    // Let the Host persist complete parent turns so a fork can validate and resume the log.
+    const parentResults = new Map()
+    ctx.on('tools/result', (exec, result) => {
+      if (exec.agent === owner.agent && exec.name === 'run_code') parentResults.set(exec.callId, result)
+    })
     const invoke = async (callId, code) => {
       const description = 'Delegate through the public Host tool pipeline'
-      const calls = []
-      appendRunCodeCall(calls, callId, code, description)
-      for (const event of calls) owner.agent.session.append(event.type, event.data,
-        event.surfaceOp ? { surfaceOp: event.surfaceOp } : {})
-      const result = await runTool(ctx, { name: 'run_code', callId, agent: owner.agent,
-        signal: signal(), arguments: { code, description } })
-      const results = []
-      appendRunCodeResult(results, callId, 0, result)
-      owner.agent.session.append('tool/result', results[0].data, { surfaceOp: 'append' })
-      return result
+      parentCalls.push({ id: callId, type: 'tool-call', name: 'run_code', arguments: JSON.stringify({ code, description }) })
+      owner.agent.send(createUserMessage({ source: { kind: 'user' },
+        content: [{ type: 'text', text: callId }] }), 'next-turn', true)
+      await owner.agent.whenIdle()
+      assert.ok(parentResults.has(callId), JSON.stringify(errors))
+      return parentResults.get(callId)
     }
     const initial = await invoke('parent-initial', 'let retained = 40; return retained')
     assert.equal(initial.isError, false, JSON.stringify(initial.error))
@@ -285,7 +290,7 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
           ['return probeTotal()', 20],
           ['const probeAmounts = probeAmounts.filter(v => v >= 10); return probeTotal()', 12],
         ]) {
-          const nextRequest = requests.length
+          const nextRequest = childRequests.length
           const startSeq = created.at(-1).session.snapshotEvents().length
           cells.push(program)
           await ctx.subagents.sendMessage(owner.agent, child.id, [{ type: 'text', text: 'Continue' }], { signal: signal() })
@@ -295,7 +300,7 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
           assert.equal(ctx.agents.get(child.id), undefined)
           const result = results().at(-1).data
           assert.equal(result.message.content[0].text.trim(), String(total))
-          const prompt = JSON.stringify(requests[nextRequest].messages)
+          const prompt = JSON.stringify(childRequests[nextRequest].messages)
           assert.doesNotMatch(prompt, /fresh persistent PTC environment/)
           const delivered = created.at(-1).session.snapshotEvents().slice(startSeq)
             .filter(event => event.type === 'user/message' && event.data.source?.kind === 'ptc-mode')
@@ -312,8 +317,11 @@ for (const [statisticsEnabled, incompleteSkills] of [[false, false], [true, fals
       assert.equal(continued.value.result, name === 'subagent' ? 41 : 42)
     }
     assert.equal(created.length, continuity ? 5 : 3)
-    // Each child turn wakes its parent. The continuation case also executes four cells.
-    assert.equal(requests.length, continuity ? 12 : 4)
+    // Each child turn ends with one answer. The continuation case also executes four cells.
+    assert.equal(childRequests.length, continuity ? 8 : 2)
+    const notices = owner.agent.session.snapshotEvents().filter(event => event.type === 'user/message'
+      && event.data.source?.kind === 'subagent-settled')
+    assert.equal(notices.length, continuity ? 4 : 2, 'each child turn wakes the parent once')
     assert.deepEqual(errors, [])
     await owner.dispose()
     assert.deepEqual(ctx.agents.list(), [])
@@ -581,7 +589,7 @@ test('a real step admits one capability set and every model-visible projection s
   ctx.on('system-prompt/assemble', async (assembly, context, next) => {
     const host = await next()
     if (context?.toolStep !== undefined) {
-      hostDeclarations.push(named(sdkNames(host.sections.find(section => section.name === 'tools:sdk')?.text ?? '')))
+      hostDeclarations.push(named(sdkMembers(host.sections.find(section => section.name === 'tools:sdk')?.text ?? '')))
     }
     return host
   })
@@ -597,8 +605,6 @@ test('a real step admits one capability set and every model-visible projection s
   // capabilities, so they are left out of the set comparison.
   const transports = new Set(['run_code', 'edit_run_code'])
   const named = names => new Set([...names].filter(name => !transports.has(name)))
-  /** The members a rendered `tools:sdk` block declares, one entry per top-level member. */
-  const sdkNames = value => new Set([...value.matchAll(/^ {2}([A-Za-z_$][A-Za-z0-9_$]*):/gmu)].map(match => match[1]))
   // The program's own answer for the turn that just ran: the members it can call and the
   // namespaces the explorer states. A cell is the only place both are real.
   const probes = []
@@ -608,7 +614,7 @@ test('a real step admits one capability set and every model-visible projection s
   const systemText = index => effectiveSystemText(requests[index])
   /** What one step states on each of the three surfaces. */
   const stated = step => ({
-    declared: named(sdkNames(systemText(step * 2))),
+    declared: named(sdkMembers(systemText(step * 2))),
     members: named(probes[step].members),
     explorable: named(probes[step].tree.find(entry => entry[0] === 'tools')?.[1] ?? []),
   })
@@ -716,8 +722,6 @@ test('the guidance section for a definition follows the step admission, not the 
   }
   /** The system text the model reads on one request. */
   const systemText = index => effectiveSystemText(requests[index])
-  /** The members a rendered `tools:sdk` block declares, one entry per top-level member. */
-  const sdkNames = value => new Set([...value.matchAll(/^ {2}([A-Za-z_$][A-Za-z0-9_$]*):/gmu)].map(match => match[1]))
   const transports = new Set(['run_code', 'edit_run_code'])
   const named = names => new Set([...names].filter(name => !transports.has(name)))
   await turn('first')
@@ -731,7 +735,7 @@ test('the guidance section for a definition follows the step admission, not the 
     assert.match(systemText(step), /Always guidance\./u, 'the guidance of a delivered capability stays')
     assert.doesNotMatch(systemText(step), /Withheld guidance\./u,
       `the guidance of a definition this step withholds leaves the model-visible text (step ${step + 1})`)
-    assert.deepEqual(named(sdkNames(systemText(step))), new Set(['always_capability']),
+    assert.deepEqual(named(sdkMembers(systemText(step))), new Set(['always_capability']),
       'the declaration states the delivered member only')
   }
   // The next step delivers the definition. The section returns because the step states it,
@@ -743,7 +747,7 @@ test('the guidance section for a definition follows the step admission, not the 
     assert.match(systemText(step), /Withheld guidance\./u,
       'the guidance of a capability the step delivers is stated on that step')
     assert.match(systemText(step), /Always guidance\./u)
-    assert.deepEqual(named(sdkNames(systemText(step))), new Set(['always_capability', 'withheld_capability']),
+    assert.deepEqual(named(sdkMembers(systemText(step))), new Set(['always_capability', 'withheld_capability']),
       'the declaration states every member the step delivers')
   }
   assert.equal(requests.length, 4, 'two steps per turn: the cell, then the stop')
@@ -804,8 +808,7 @@ test('the resource server directory states the operations the step delivers, not
     await agent.whenIdle()
   }
   const systemText = index => effectiveSystemText(requests[index])
-  const sdkNames = value => new Set([...value.matchAll(/^ {2}([A-Za-z_$][A-Za-z0-9_$]*):/gmu)].map(match => match[1]))
-  const declares = index => [...sdkNames(systemText(index))].some(name => operations.includes(name))
+  const declares = index => [...sdkMembers(systemText(index))].some(name => operations.includes(name))
   const planEntries = () => latestPlan(agent.session).plan.entries?.map(entry => entry.id) ?? []
   await turn('first')
   assert.deepEqual(errors, [])
@@ -907,14 +910,13 @@ test('a recorded server closure withdraws the rows, the guidance and the directo
     await agent.whenIdle()
   }
   const systemText = index => effectiveSystemText(requests[index])
-  const sdkNames = value => new Set([...value.matchAll(/^ {2}([A-Za-z_$][A-Za-z0-9_$]*):/gmu)].map(match => match[1]))
   const transports = new Set(['run_code', 'edit_run_code'])
   const named = names => new Set([...names].filter(name => !transports.has(name)))
   const probes = []
   const readProbe = () => JSON.parse(agent.session.snapshotEvents().filter(event => event.type === 'tool/result')
     .at(-1).data.message.content.map(block => block.text).join(''))
   const stated = (step, probe) => ({
-    declared: named(sdkNames(systemText(step))),
+    declared: named(sdkMembers(systemText(step))),
     members: named(probe.members),
     explorable: named(probe.tools),
   })
@@ -989,14 +991,18 @@ test('capability commands advertise refresh input and apply through the public h
   const agent = owner.agent
   const command = ctx.commands.list(agent).find(command => command.name === 'capabilities')
   assert.match(command.input.hint, /refresh/)
-  let definition
   const require = createRequire(import.meta.url)
-  runInNewContext(await readFile(require.resolve('@deepseek-ai/dsh-client-ui-commands/client'), 'utf8'), {
-    window: { __ModuleLoader__: { load(value) { definition = value } } }, AbortController, console,
-  })
   const modules = new Map(await Promise.all(['@deepseek-ai/cordis', '@deepseek-ai/dsh-client-store', 'react', 'react/jsx-runtime']
     .map(async name => [name, await import(name)])))
-  const { CommandUiRuntime } = definition.factory(name => name === '@deepseek-ai/dsh-client-ui-primitives/client' ? {} : modules.get(name))
+  modules.set('@deepseek-ai/dsh-client-ui-primitives/client', {})
+  for (const name of ['@deepseek-ai/dsh-client-commands/client', '@deepseek-ai/dsh-client-ui-commands/client']) {
+    let definition
+    runInNewContext(await readFile(require.resolve(name), 'utf8'), {
+      window: { __ModuleLoader__: { load(value) { definition = value } } }, AbortController, console,
+    })
+    modules.set(name, definition.factory(id => modules.get(id)))
+  }
+  const { CommandUiRuntime } = modules.get('@deepseek-ai/dsh-client-ui-commands/client')
   const ui = new Context()
   t.after(() => ui.fiber.dispose())
   ui.provide('locale', { bind: () => key => key })

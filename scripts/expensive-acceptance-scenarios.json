@@ -372,8 +372,9 @@
       ],
       "completionIncludes": ["{{secret}}"],
       "finalAnswerIncludes": ["{{secret}}"],
-      "systemIncludes": ["\n  pwsh: ", "\n  edit_run_code: "],
-      "systemExcludes": ["interface ToolArgsMap {}", "\n  write: "],
+      "sdkIncludes": ["pwsh", "edit_run_code"],
+      "sdkExcludes": ["write"],
+      "systemExcludes": ["interface ToolArgsMap {}"],
       "runtimeContexts": {
         "allowed": [
           { "name": "tools:ptc-plus-capability-plan", "maxChars": 2048 },
@@ -417,7 +418,7 @@
       "continuityBinding": "resumeMark",
       "completionIncludes": ["{{secret}}"],
       "finalAnswerIncludes": ["{{secret}}"],
-      "systemIncludes": ["\n  edit_run_code: "],
+      "sdkIncludes": ["edit_run_code"],
       "systemExcludes": ["interface ToolArgsMap {}"],
       "forbiddenDiagnosticCodes": ["PTC-R002"],
       "headerPolicy": {
@@ -481,7 +482,7 @@
       ],
       "completionIncludes": ["{{nonce}}"],
       "finalAnswerIncludes": ["{{nonce}}"],
-      "systemIncludes": ["\n  edit_run_code: "],
+      "sdkIncludes": ["edit_run_code"],
       "systemExcludes": ["interface ToolArgsMap {}"],
       "forbiddenDiagnosticCodes": ["PTC-R002"],
       "systemChanges": 2,
@@ -546,7 +547,7 @@
         "allowedJournalStatuses": ["durable"],
         "requiredJournalStatuses": ["durable"],
         "completionEqualsAny": ["{{expectedProduct}}"],
-        "systemIncludes": ["\n  edit_run_code: "],
+        "sdkIncludes": ["edit_run_code"],
         "runtimeContexts": {
           "allowed": [
             { "name": "tools:ptc-plus-capability-plan", "maxChars": 512 },

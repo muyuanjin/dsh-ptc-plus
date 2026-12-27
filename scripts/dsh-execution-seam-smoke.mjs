@@ -1,3 +1,4 @@
+import { sdkDeclarations } from './sdk-declarations.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -249,7 +250,7 @@ async function main() {
       assert.equal(editorSdk.includes('execution_smoke_hidden'), !managedRegistry)
       assert.equal(systemText.includes('Pass an explicit argument object to native tools'), !managedRegistry)
     }
-    assert.match(editorSdk, /edit_run_code: \{/)
+    assert.match(sdkDeclarations(editorSdk).get('edit_run_code'), /^\{/)
     for (const [field, type] of [['old_string', 'string'], ['new_string', 'string'],
       ['pattern', 'string'], ['flags', 'string'], ['replacement', 'string'],
       ['expected_matches', 'number'], ['accepted', 'boolean'], ['scheduled', 'boolean']]) {
@@ -268,7 +269,7 @@ async function main() {
       const { assembly, toolStep } = await assemble()
       await enterStep(step)
       assert.deepEqual(assembly.tools.map(tool => tool.name), ['run_code'])
-      assert.match(assembly.sections.find(section => section.name === 'tools:sdk')?.text, /edit_run_code: \{/)
+      assert.match(sdkDeclarations(assembly.sections.find(section => section.name === 'tools:sdk')?.text).get('edit_run_code'), /^\{/)
       if (step === 2) assert.equal(stablePrompt(assembly), stablePrompt(initialAssembly))
       const argumentsValue = JSON.stringify(args)
       session.append('assistant/message', {
@@ -318,10 +319,24 @@ async function main() {
     assert.match(edited.value.logs.at(-1), /edit_run_code settled/)
     assert.ok(edited.content.some(block => block.type === 'text' && block.text === '43'),
       'root presentation must include the Host-rendered derived value')
+    assert.doesNotMatch(JSON.stringify(edited.content), /temporary environment/)
     assert.ok(edited.meta?.dshPtcPlusPostEdit)
     const continued = await invoke('run_code', 'after-edit', { code: 'return shared', description: 'Read edited state' })
     assert.equal(continued.isError, false, JSON.stringify(continued))
     assert.deepEqual(continued.value, { logs: [], result: 43 })
+    const failedEditor = await invoke('run_code', 'failed-editor', {
+      code: 'await tools.edit_run_code({ edits: [{ old_string: "return shared", new_string: "return ++shared" }] }); throw new Error("editor failed")',
+      description: 'Fail after accepting a revision',
+    })
+    assert.equal(failedEditor.isError, true)
+    assert.match(failedEditor.error.message, /editor failed/)
+    assert.ok(failedEditor.meta?.dshPtcPlusPostEdit)
+    assert.match(JSON.stringify(failedEditor.content), /edit_run_code settled/)
+    assert.ok(failedEditor.content.some(block => block.type === 'text' && block.text === '44'))
+    const afterFailure = await invoke('run_code', 'after-failed-editor', {
+      code: 'return shared', description: 'Read the revision after its parent failed',
+    })
+    assert.deepEqual(afterFailure.value, { logs: [], result: 44 })
     assert.equal(nativeCalls, 1)
     for (const [id, code, value, text] of [
       ['printed-cell', 'console.log("first"); console.log("second"); return false', { logs: ['first', 'second'], result: false }, 'first\nsecond\nfalse'],

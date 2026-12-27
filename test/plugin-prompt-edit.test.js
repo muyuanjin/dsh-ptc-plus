@@ -1,3 +1,4 @@
+import { sdkDeclarations } from '../scripts/sdk-declarations.mjs'
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { access, rm } from 'node:fs/promises'
@@ -586,7 +587,7 @@ test('registers the editor for an existing PTC agent before its first plugin SDK
   }, { agent, scope: agent })
   assert.deepEqual(first.tools.map(tool => tool.name), ['run_code'])
   const firstSdk = first.sections.find(section => section.name === 'tools:sdk').text
-  assert.match(firstSdk, /edit_run_code: \{/)
+  assert.match(sdkDeclarations(firstSdk).get('edit_run_code'), /^\{/)
   for (const field of ['old_string', 'new_string', 'accepted', 'scheduled']) {
     assert.match(firstSdk, new RegExp(field))
   }

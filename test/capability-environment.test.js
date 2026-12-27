@@ -1,3 +1,4 @@
+import { sdkMembers } from '../scripts/sdk-declarations.mjs'
 import { attachNativeExecutor, runTool } from './tool-executor-fixture.js'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { hostProgramToolSchemas } from '../internal/host-tool-sdk.js'
@@ -2927,9 +2928,7 @@ test('capability contracts keep the Host SDK member shape for valid and exotic n
   assert.match(contract('tools.mcp__docker__firecrawl_scrape'), /tools\.mcp__docker__firecrawl_scrape\(args: /)
   assert.doesNotMatch(contract('tools.mcp__docker__firecrawl_scrape'), /tools\[/)
   assert.match(contract('tools.exotic-name'), /tools\["exotic-name"\]\(args: /)
-  const hostSdk = renderToolsSdk(schemas)
-  assert.match(hostSdk, /\n  mcp__docker__firecrawl_scrape: /)
-  assert.match(hostSdk, /\n  "exotic-name": /)
+  assert.deepEqual(sdkMembers(renderToolsSdk(schemas)), new Set(['mcp__docker__firecrawl_scrape', 'exotic-name']))
 })
 
 
@@ -3536,10 +3535,7 @@ test('a managed SDK render declares the edit transport and never the direct tran
   await acceptPreparation(env, agent, hostSections)
   const rendered = env.sdk(agent, 'native sdk')
   assert.notEqual(rendered, 'native sdk')
-  assert.match(rendered, /\n  edit_run_code: /)
-  assert.match(rendered, /\n  other: /)
-  assert.doesNotMatch(rendered, /\n  probe: /)
-  assert.doesNotMatch(rendered, /\n  run_code: /)
+  assert.deepEqual(sdkMembers(rendered), new Set(['edit_run_code', 'other']))
   // A fully Host-declared surface keeps the native render, which already
   // declares the same transport member.
   const open = createCapabilityEnvironment({ ctx, config: composedConfig(null), toolSchemasForAgent: () => schemas })
@@ -4668,8 +4664,6 @@ test('a v5 snapshot of a policy-managed plan replays its own plan', async t => {
 // not see (a record newer than the composition, a registry view broader than the
 // step's admission) declared a capability the program could not call.
 
-/** The members a rendered `tools:sdk` block declares, one entry per top-level member. */
-const sdkMembers = value => new Set([...value.matchAll(/^ {2}([A-Za-z_$][A-Za-z0-9_$]*):/gmu)].map(match => match[1]))
 /** Capabilities proper: the two transports are the call channel, not capabilities. */
 const capabilityNames = names => new Set([...names].filter(name => name !== 'run_code' && name !== 'edit_run_code'))
 /**

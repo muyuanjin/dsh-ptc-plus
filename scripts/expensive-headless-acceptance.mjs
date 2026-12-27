@@ -1,3 +1,4 @@
+import { hasToolsSdk, sdkDeclarations } from './sdk-declarations.mjs'
 import { createHash, randomInt, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -190,7 +191,7 @@ function assertScenarioDescriptor(value, ids) {
   if (value.expect === null || typeof value.expect !== 'object' || Array.isArray(value.expect)) {
     throw new Error(`${value.id}: expect must be an object`)
   }
-  for (const field of ['systemIncludes', 'systemExcludes', 'forbiddenDiagnosticCodes']) {
+  for (const field of ['systemIncludes', 'systemExcludes', 'sdkIncludes', 'sdkExcludes', 'forbiddenDiagnosticCodes']) {
     const fragments = value.expect[field]
     if (fragments !== undefined
       && (!Array.isArray(fragments) || fragments.length === 0
@@ -209,7 +210,7 @@ function assertScenarioDescriptor(value, ids) {
     }
     if (child.runtimeContexts !== undefined) validateRuntimeContextConfig(child.runtimeContexts)
     if (child.machineBudget !== undefined) validateMachineBudget(child.machineBudget, `${value.id}.expect.childSession.machineBudget`)
-    for (const field of ['systemIncludes', 'systemExcludes', 'forbiddenDiagnosticCodes']) {
+    for (const field of ['systemIncludes', 'systemExcludes', 'sdkIncludes', 'sdkExcludes', 'forbiddenDiagnosticCodes']) {
       const fragments = child[field]
       if (fragments !== undefined
         && (!Array.isArray(fragments) || fragments.length === 0
@@ -411,6 +412,13 @@ export function inspectLog(events, scenario, expectedRuntime) {
   const system = systemAudit.system
   const expectedPersona = neutralPersona.replace('{{model}}', expectedRuntime.model)
   if (!system.startsWith(expectedPersona)) failures.push('system prompt does not start with the neutral acceptance persona')
+  const declared = sdkDeclarations(system)
+  for (const name of expect.sdkIncludes ?? []) {
+    if (!declared.has(name)) failures.push('program SDK omits required tool ' + name)
+  }
+  for (const name of expect.sdkExcludes ?? []) {
+    if (declared.has(name)) failures.push('program SDK declares forbidden tool ' + name)
+  }
   for (const fragment of expect.systemIncludes ?? []) {
     if (!system.includes(fragment)) failures.push('system prompt omits required literal ' + JSON.stringify(fragment))
   }
@@ -420,7 +428,7 @@ export function inspectLog(events, scenario, expectedRuntime) {
   if (contextSources.length === 0 || contextSources.some(source => !isRuntimeContextSource(source))) {
     failures.push('unexpected initial context sources: ' + (contextSources.join(', ') || '(none)'))
   }
-  if (!/declare const tools:/.test(system) || !/declare const capabilities:/.test(system)) {
+  if (!hasToolsSdk(system, declared) || !/declare const capabilities:/.test(system)) {
     failures.push('program SDK omits tools or capabilities')
   }
   if (/declare const repl:/.test(system) || /declare const code:/.test(system)) {
@@ -574,7 +582,7 @@ export function inspectLog(events, scenario, expectedRuntime) {
       systemChanges: (systemAudit.changes ?? []).map(change => change.seq),
       modelTools: modelTools.map(tool => tool?.name),
       hasReplSdk: /declare const repl:/.test(system),
-      hasToolsSdk: /declare const tools:/.test(system),
+      hasToolsSdk: hasToolsSdk(system, declared),
       hasCapabilitiesSdk: /declare const capabilities:/.test(system),
       hasCodeSdk: /declare const code:/.test(system),
       runtimeSnapshots,

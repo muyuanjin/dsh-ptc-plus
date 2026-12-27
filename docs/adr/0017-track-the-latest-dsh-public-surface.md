@@ -107,8 +107,13 @@ Feature completion requires evidence from the actual packaged plugin running on 
 
 Each upstream DSH release becomes the immediate compatibility target and must pass the public-surface, packaging, and model-backed checks appropriate to the change. The automated pull request makes an upstream tag movement an explicit source candidate; the lockfile and CI result keep its proof reproducible after the registry moves again. When a new target falls outside the declared range, its admission bounds must be reviewed and updated with the relevant evidence before claiming support. Historical reports remain attributable through generated runtime metadata or source comments, while a passing older run never substitutes for validation against the latest release.
 
-The admission range is `>=0.2.1-0 <0.2.4 || >=0.3.0-alpha.1 <0.3.1`.
-The added 0.3 line is bounded to the next minor release. Its packed contracts use
+The admission range is `>=0.2.1-0 <0.2.4 || >=0.3.0-alpha.1 <0.3.1 || >=0.4.0-alpha.3 <0.4.1`.
+The 0.4 line starts at the tested alpha channel. Packed contracts passed on
+`0.4.0-alpha.3` and `0.4.0-rc.1`. The release candidate also passed the Web
+client smoke test and the [nested edit lifecycle](0028-attach-to-the-host-ptc-execution-seam.md)
+with the Host's individual SDK signatures and retained environment.
+
+The 0.3 line remains bounded to the next patch release. Its packed contracts use
 the official `0.3.0-alpha.1` graph with scoped `host` placement, public session
 state envelopes, cell-scoped binding cancellation and automatic preset adoption.
 The earlier line retains the packed `0.2.2-rc.5` and scoped-root evidence. Runtime

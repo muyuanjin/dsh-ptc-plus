@@ -506,6 +506,57 @@ function applyEditableSlots(definition, promptText, slotPatches) {
   slotPatches.set(definition, new Map([['parameters', ownParameters], ['description', ownDescription]]))
 }
 
+  const settleEdit = async (current, result) => {
+    const pendingEdit = current.pendingEdit
+    if (pendingEdit === undefined) return undefined
+    if (!pendingEdit.confirmed || current.signal.aborted) {
+      pendingEdit.finish(false)
+      return undefined
+    }
+    try {
+      const postEdit = await pendingEdit.dispatch(current.signal, current.exec)
+      current.postEdit = postEdit
+      for (const context of postEdit.presentation?.additionalContexts ?? []) {
+        current.exec.deferContext?.(context)
+      }
+      if (postEdit.presentation?.concludesTurn === true && result.error === undefined) {
+        current.exec.concludeTurn?.()
+      }
+      const outcome = postEdit.outcome
+      const value = postEdit.provenance?.meta?.[JOURNAL_KEY]?.completion
+      const hasRenderedContent = postEdit.presentation?.content?.length > 0
+      let valueText = ''
+      if (!hasRenderedContent && value?.kind === 'return' && value.hasValue) {
+        try {
+          valueText = `; value: ${renderValueWire(value.value, {
+            ...valueLimitsFromConfig(current.submission?.config ?? currentConfig),
+            maxStringBytes: 2048,
+          })}`
+        } catch {
+          valueText = '; value omitted from preview'
+        }
+      }
+      const targetDescription = pendingEdit.targetDescription ?? `run_code call ${pendingEdit.targetCallSeq}`
+      const status = outcome.edited
+        ? `edit_run_code settled${outcome.error === undefined ? '' : ' with execution error'} (target ${targetDescription})`
+        : `edit_run_code did not execute the accepted revision (target ${targetDescription})`
+      const detail = [
+        ...(hasRenderedContent || !Array.isArray(outcome.logs) ? [] : outcome.logs),
+        ...(!hasRenderedContent && typeof outcome.error === 'string' ? [outcome.error] : []),
+        ...(!hasRenderedContent && typeof outcome.reason === 'string' ? [outcome.reason] : []),
+      ].filter(item => typeof item === 'string').join('\n')
+      return `${status}${valueText}${detail ? `: ${detail}` : ''}`
+    } catch (error) {
+      pendingEdit.finish(false)
+      return `edit_run_code failed after acceptance: ${error instanceof Error ? error.message : String(error)}`
+    }
+  }
+
+  const withEditReceipt = async (current, result) => {
+    const receipt = await settleEdit(current, result)
+    return receipt === undefined ? result : { ...result, logs: [...result.logs, receipt] }
+  }
+
   const patchRunCodeDefinition = (agent, definition = hostTransportDefinition(ctx.tools, agent, RUN_CODE)) => {
     if (definition === undefined) {
       throw new Error('ptc-plus: run_code definition is unavailable for the owning session')
@@ -604,9 +655,11 @@ function applyEditableSlots(definition, promptText, slotPatches) {
             presentationMetaCalls: current.presentationMetaCalls }
         }
       }
-      const presentation = active ? pending.get(exec)?.postEdit?.presentation : undefined
-      if (presentation === undefined) return original
-      return [...original ?? result.content, ...presentation.content]
+      const presentation = current?.postEdit?.presentation
+      const status = current?.failedRootEditStatus
+      if (presentation === undefined && status === undefined) return original
+      return [...original ?? result.content, ...(status === undefined ? [] : [{ type: 'text', text: status }]),
+        ...(presentation?.content ?? [])]
     }
     const copiedExecute = originPatch?.patchedExecute !== undefined && definition.execute === originPatch.patchedExecute
     const ownExecute = copiedExecute ? originPatch.ownExecute : Object.getOwnPropertyDescriptor(definition, 'execute')
@@ -615,16 +668,27 @@ function applyEditableSlots(definition, promptText, slotPatches) {
       ? undefined
       : function (args, exec) {
           const current = scope.getStore()
-          const result = originalExecute.call(this, current?.executionArguments ?? args, exec)
-          if (!usesOutputBlocks || current?.exec !== exec) return result
-          return Promise.resolve(result).then(value => {
-            const cellResult = current.cellResult
-            if (cellResult === undefined) return value
+          const input = current?.executionArguments ?? args
+          if (!usesOutputBlocks || current?.exec !== exec) return originalExecute.call(this, input, exec)
+          // The Host owns the retained provider until its execute() settles.
+          // Dispatching inside runtime.run() would select a temporary nested
+          // environment. Keep the original parent and settle before projection.
+          current.deferEdit = true
+          return Promise.resolve(originalExecute.call(this, input, exec)).then(async value => {
+            if (current.cellResult === undefined) return value
+            const cellResult = await withEditReceipt(current, current.cellResult)
             return {
               ...value,
               logs: cellResult.logs,
               ...(Object.hasOwn(cellResult, 'value') ? { result: cellResult.value } : {}),
             }
+          }, async error => {
+            // A cell can throw after its editor was accepted. The Host has
+            // already rendered the failure, so append only the new receipt.
+            if (current.cellResult?.error !== undefined && current.pendingEdit !== undefined) {
+              current.failedRootEditStatus = await settleEdit(current, current.cellResult)
+            }
+            throw error
           })
         }
     let presentationPatched = false
@@ -719,54 +783,9 @@ function applyEditableSlots(definition, promptText, slotPatches) {
       executionToken: current,
       ...(current.userBindings === undefined ? {} : { userBindings: current.userBindings }),
     })
-      .then(async (execution) => {
+      .then(execution => {
         current.settlement = execution.settlement
-        const pendingEdit = current.pendingEdit
-        if (pendingEdit === undefined) return execution.result
-        if (!pendingEdit.confirmed || current.signal.aborted) {
-          pendingEdit.finish(false)
-          return execution.result
-        }
-        try {
-          const postEdit = await pendingEdit.dispatch(current.signal, current.exec)
-          current.postEdit = postEdit
-          for (const context of postEdit.presentation?.additionalContexts ?? []) {
-            current.exec.deferContext?.(context)
-          }
-          if (postEdit.presentation?.concludesTurn === true && execution.result.error === undefined) {
-            current.exec.concludeTurn?.()
-          }
-          const outcome = postEdit.outcome
-          const value = postEdit.provenance?.meta?.[JOURNAL_KEY]?.completion
-          const hasRenderedContent = postEdit.presentation?.content?.length > 0
-          let valueText = ''
-          if (!hasRenderedContent && value?.kind === 'return' && value.hasValue) {
-            try {
-              valueText = `; value: ${renderValueWire(value.value, {
-                ...valueLimitsFromConfig(current.submission?.config ?? currentConfig),
-                maxStringBytes: 2048,
-              })}`
-            } catch {
-              valueText = '; value omitted from preview'
-            }
-          }
-          const targetDescription = pendingEdit.targetDescription ?? `run_code call ${pendingEdit.targetCallSeq}`
-          const status = outcome.edited
-            ? `edit_run_code settled${outcome.error === undefined ? '' : ' with execution error'} (target ${targetDescription})`
-            : `edit_run_code did not execute the accepted revision (target ${targetDescription})`
-          const detail = [
-            ...(hasRenderedContent || !Array.isArray(outcome.logs) ? [] : outcome.logs),
-            ...(!hasRenderedContent && typeof outcome.error === 'string' ? [outcome.error] : []),
-            ...(!hasRenderedContent && typeof outcome.reason === 'string' ? [outcome.reason] : []),
-          ].filter(item => typeof item === 'string').join('\n')
-          return { ...execution.result,
-            logs: [...execution.result.logs, `${status}${valueText}${detail ? `: ${detail}` : ''}`] }
-        } catch (error) {
-          pendingEdit.finish(false)
-          return { ...execution.result,
-            logs: [...execution.result.logs,
-              `edit_run_code failed after acceptance: ${error instanceof Error ? error.message : String(error)}`] }
-        }
+        return current.deferEdit ? execution.result : withEditReceipt(current, execution.result)
       })
       .then(result => {
         if (current.usesOutputBlocks) current.cellResult = result

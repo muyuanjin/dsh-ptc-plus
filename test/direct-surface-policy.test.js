@@ -5,6 +5,7 @@ import { BlockAssembler, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { Session } from './host-session-fixture.js'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
 import { validateJsonSchemaValue } from '@deepseek-ai/dsh-tools'
+import { sdkMembers } from '../scripts/sdk-declarations.mjs'
 import { renderToolsSdk } from '../internal/host-tool-sdk.js'
 import { CONFIG_DEFAULTS } from '../internal/config-spec.js'
 import { createDirectSurfaceOwner } from '../internal/direct-surface-owner.js'
@@ -863,7 +864,7 @@ test('the assembly states the step admission to the capability projection', asyn
     async () => input())
   assert.deepEqual(observed.prepared, delivered, 'the composition states the step it observes')
   assert.deepEqual(observed.declared, delivered, 'the declaration states the same step')
-  assert.match(assembled.sections[0].text, /\n {2}probe: /u)
+  assert.deepEqual(sdkMembers(assembled.sections[0].text), new Set(['probe']))
   assert.doesNotMatch(assembled.sections[0].text, /undelivered/u,
     'a registered definition this step does not admit is declared nowhere')
 })

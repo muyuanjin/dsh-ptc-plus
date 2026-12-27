@@ -72,7 +72,7 @@ async function swapFixture(t) {
   ])
   await root.loader.await()
   root.provide('agents', { list: () => [] })
-  new SystemPrompt(root, { includeHarnessIdentity: false, includeRuntimeContext: false, persona: '' })
+  new SystemPrompt(root, SystemPrompt.Config({ includeHarnessIdentity: false, includeRuntimeContext: false }))
   new ToolRuntime(root); attachPtcExecutor(root)
   return { root, state }
 }

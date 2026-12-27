@@ -73,7 +73,7 @@ Each scope accepts one root. The adapter mounts DSH's official `PtcToolRegistry`
 Use this form after the selected version is available from the npm registry:
 
 ```sh
-dsh plugin --profile <profile> add dsh-ptc-plus@0.5.12
+dsh plugin --profile <profile> add dsh-ptc-plus@0.5.13
 dsh --profile <profile> --dump-config
 ```
 
@@ -110,7 +110,7 @@ pnpm dsh --profile <profile> --dump-config
 
 ```sh
 npm pack
-dsh plugin --profile <profile> add /absolute/path/to/dsh-ptc-plus-0.5.12.tgz
+dsh plugin --profile <profile> add /absolute/path/to/dsh-ptc-plus-0.5.13.tgz
 dsh --profile <profile> --dump-config
 ```
 
@@ -178,9 +178,11 @@ dsh plugin add github:muyuanjin/dsh-ptc-plus#main
 dsh --dump-config
 ```
 
-After an npm release, the package spec may instead be `dsh-ptc-plus@0.5.12`. For a local package, use its absolute tarball path. Restart DSH Desktop after installation. Linux Desktop is not a current DSH Desktop release target; use DSH CLI/Web on Linux.
+After an npm release, the package spec may instead be `dsh-ptc-plus@0.5.13`. For a local package, use its absolute tarball path. Restart DSH Desktop after installation. Linux Desktop is not a current DSH Desktop release target; use DSH CLI/Web on Linux.
 
 ## Upgrades
+
+If DSH rolled back an upgrade to 0.5.12 while a PTC session was active, skip that version and install 0.5.13 or later directly. If 0.5.12 is already installed, use the same command. Restart DSH after installation to reload all sessions with the new plugin.
 
 PTC Plus upgrades through the official profile package transaction. From any working directory, explicitly target the installed profile:
 

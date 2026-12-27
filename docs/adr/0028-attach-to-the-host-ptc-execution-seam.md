@@ -130,6 +130,12 @@ result policy. A binding result issued
 as `PtcInspectableValue` contributes its canonical JSON value to the worker and
 journal. Native provider delegation retains the host's own output contract.
 
+A live Agent can keep its preset and the associated tool SDK loaded across
+a plugin update. The replacement bridge must link against the exports available
+to that preset. Binding value projection, including image selection, lives in
+`internal/host-binding-values.js` on the bridge side of this boundary. The
+preset and bridge keep sharing the SDK's mounted registry identities.
+
 An output-block Host can reserve a retained environment for the duration of
 its program call. A nested call during that reservation receives a temporary
 environment. The bridge therefore waits for the original tool execution to

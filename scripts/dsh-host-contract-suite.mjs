@@ -124,6 +124,20 @@ async function exposePluginDependencies(consumer) {
   }
 }
 
+// Use a released baseline that predates image projection. Never resolve a moving tag.
+async function unpackPresetBaseline(consumer) {
+  const report = npm(['pack', 'dsh-ptc-plus@0.5.11', '--ignore-scripts', '--silent', '--json',
+    '--registry', OFFICIAL_REGISTRY], { cwd: consumer, capture: true })
+  const archive = join(consumer, extractPackFilename(JSON.parse(report)))
+  const digest = createHash('sha512').update(await readFile(archive)).digest('base64')
+  if (digest !== 'ksVUbGmlyihC7R4m06fWLzqlg7TbKqU8PedRLDPAoqlLRt+q4haUjBJMR/62xX/eQnSjgXrz8vkrb+rsYUt5pw==') {
+    throw new Error('unexpected PTC preset baseline integrity')
+  }
+  const baseline = join(consumer, 'baseline')
+  await mkdir(baseline)
+  run('tar', ['-xzf', archive, '--strip-components=1', '-C', baseline])
+}
+
 async function verifyConsumer(consumer, label, host) {
   const require = createRequire(join(consumer, 'package.json'))
   const manifest = JSON.parse(await readFile(require.resolve('dsh-ptc-plus/package.json'), 'utf8'))
@@ -150,6 +164,10 @@ async function verifyConsumer(consumer, label, host) {
   if (!lifecycleOnly && typeof ToolRuntime?.prototype.setRoot === 'function') {
     selectedScripts.push(['dsh-execution-seam-smoke.mjs', '--registry-adapter'])
     selectedScripts.push(['dsh-execution-seam-smoke.mjs', '--automatic-preset'])
+    if (!executionOnly && label === 'next channel') {
+      await unpackPresetBaseline(consumer)
+      selectedScripts.push(['dsh-execution-seam-smoke.mjs', '--automatic-preset', '--retained-preset'])
+    }
   }
   for (const [script, ...args] of selectedScripts) {
     const result = spawnSync(process.execPath, [join(ROOT, 'scripts', script), 'dsh-ptc-plus', ...args], {

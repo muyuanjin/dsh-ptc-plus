@@ -2,7 +2,7 @@ import { sdkDeclarations } from './sdk-declarations.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
+import { createRequire, registerHooks } from 'node:module'
 import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { executeHostTool, hostSessionFixture, hostToolStep, ptcPresentation } from './dsh-host-contract.mjs'
@@ -53,6 +53,29 @@ async function main() {
     : executionServiceName(presentationPlugin.inject ?? [], '')
   if (!['ptcRuntime', 'codeRuntime'].includes(seamService)) throw new Error(`dsh-execution-seam-smoke: unsupported public provider service ${seamService}`)
   const manifestPath = require.resolve('dsh-ptc-plus/package.json')
+  if (process.argv.includes('--retained-preset')) {
+    // Prime the real ESM cache at the URLs DSH keeps across a bundle replacement.
+    // Only the old adapter's dependency graph sees baseline bytes. The rest of the
+    // smoke loads the candidate normally, including the new execution bridge.
+    const plugin = pathToFileURL(dirname(manifestPath) + '/').href
+    const baseline = pathToFileURL(join(consumer, 'baseline') + '/')
+    const hooks = registerHooks({
+      load(url, context, next) {
+        if (!url.startsWith(plugin)) return next(url, context)
+        const source = readFileSync(new URL(url.slice(plugin.length), baseline))
+        return { format: 'module', source, shortCircuit: true }
+      },
+    })
+    try {
+      await import(plugin + 'internal/ptc-root-adapter.js')
+    } finally {
+      hooks.deregister()
+    }
+    const retained = await import(plugin + 'internal/host-tool-sdk.js')
+    assert.equal(Object.hasOwn(retained, 'projectHostImage'), false)
+    assert.equal(typeof retained.hostBindingValue, 'function')
+    console.log('Retained the published 0.5.11 PTC preset for candidate activation')
+  }
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
   const bundlePath = join(dirname(manifestPath), manifest.dsh.bundle.patch)
   const bundle = loadOverlayPatches('dsh', bundlePath)

@@ -1,3 +1,5 @@
+import { loadCandidate } from './host-package.js'
+
 /**
  * Host tool-surface shapes.
  *
@@ -32,31 +34,6 @@ const REGISTRY_CANDIDATES = [
   '@deepseek-ai/dsh-tools',
   '@deepseek-ai/dsh-tool-executor-ptc',
 ]
-
-const loaded = new Map()
-async function loadCandidate(specifier) {
-  if (loaded.has(specifier)) return loaded.get(specifier)
-  let module
-  try {
-    module = await import(specifier)
-  } catch (error) {
-    // Absence lets the caller try the next candidate. A package that exists but
-    // fails to initialise is a different fact: treating it as absent silently
-    // substitutes another implementation, and reporting "no package provides this"
-    // hides the real error from the operator.
-    // "Cannot find package 'x'" means x is not installed. A module-not-found
-    // raised from inside x means x resolved and then failed, which must stay loud.
-    const missing = error?.code === 'ERR_MODULE_NOT_FOUND' || error?.code === 'MODULE_NOT_FOUND'
-    const absent = missing && String(error?.message ?? '').includes("Cannot find package '" + specifier + "'")
-    if (absent) {
-      module = undefined
-    } else {
-      throw new Error(`ptc-plus: host package ${specifier} failed to load: ${error?.message ?? String(error)}`, { cause: error })
-    }
-  }
-  loaded.set(specifier, module)
-  return module
-}
 
 /**
  * Resolve one capability from the first package that publishes it.
@@ -152,24 +129,6 @@ export function hostProgramToolSchemas(tools, scope, admission) {
 
 export function projectHostToolSchema(definition) {
   return errors.api.projectToolSchema(definition, true)
-}
-
-const ptcRuntime = await loadCandidate('@deepseek-ai/dsh-ptc-runtime')
-const inspectableValue = ptcRuntime?.PtcInspectableValue
-const ImageValue = ptcRuntime?.PtcImage
-
-/** Keep attachment authority separate from the transferable metadata graph. */
-export function projectHostImage(value, index, images) {
-  if (typeof ImageValue !== 'function' || !(value instanceof ImageValue)) return
-  const { path, attachment } = value
-  const { attachmentId, width, height } = attachment
-  const bytes = Buffer.byteLength(JSON.stringify({ type: 'image', attachment }))
-  images.push({ index, attachment, bytes })
-  return { path, attachmentId, width, height }
-}
-
-export function hostBindingValue(value) {
-  return typeof inspectableValue === 'function' && value instanceof inspectableValue ? value.value : value
 }
 
 /** Executor-published transports, resolved once per executor and transport name. */

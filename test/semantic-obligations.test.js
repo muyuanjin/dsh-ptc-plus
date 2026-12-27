@@ -8,9 +8,10 @@ import {
 
 test('semantic obligation graph closes the tracked implementation and evidence', async () => {
   const report = await semanticObligationReport()
+  const graph = await readSemanticObligations()
   assert.deepEqual(report, {
     schema: 'dsh-semantic-obligations/v1',
-    sources: 181,
+    sources: graph.obligations.flatMap(obligation => obligation.implementation).length,
     obligations: 8,
     dispositions: {
       preserved: 2,

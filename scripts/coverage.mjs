@@ -109,6 +109,7 @@ export async function runCoverage({
   testArguments = [],
   selectedTestFiles,
   coverageSources,
+  collect,
   execute = executeNode,
 } = {}) {
   await mkdir(directory, { recursive: true })
@@ -168,6 +169,7 @@ export async function runCoverage({
       return testCode
     }
     await rm(bytecode, { force: true })
+    if (collect) return await collect(temporary)
     console.log('Coverage stage: merging report')
     const reportArguments = coverageSources?.flatMap(source => ['--include', source]) ?? []
     const reportCode = await execute([reporter, temporary, ...reportArguments], {
@@ -262,7 +264,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const started = performance.now()
   try {
     const argumentsAfterScript = process.argv.slice(2)
-    if (argumentsAfterScript[0] === '--focus') {
+    if (['--shard', '--merge-shards'].includes(argumentsAfterScript[0])) {
+      const { collectShard, verifyShards } = await import('./coverage-shards.mjs')
+      const [mode, directory, index] = argumentsAfterScript
+      const identity = { sha: process.env.GITHUB_SHA, run: process.env.GITHUB_RUN_ID, root, node: process.version }
+      if (!identity.sha || !identity.run || !directory) throw new Error('missing release coverage identity or directory')
+      if (mode === '--shard') {
+        process.exitCode = await collectShard(Number(index), identity, directory, runCoverage)
+      } else {
+        await verifyShards(directory, identity)
+        process.exitCode = await executeNode([reporter, directory], { env: { ...process.env, NODE_V8_COVERAGE: '' } })
+      }
+    } else if (argumentsAfterScript[0] === '--focus') {
       const options = focusedCoverageArguments(argumentsAfterScript.slice(1))
       if (options.help) console.log(focusedCoverageUsage())
       else {

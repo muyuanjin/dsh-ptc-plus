@@ -7,6 +7,8 @@ import { join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { parse } from 'yaml'
+import { partition, shardCount, validateShard } from '../scripts/coverage-shards.mjs'
+import { backendTestFiles } from '../scripts/test-suite-files.mjs'
 import { parse as parseJavaScript } from '@babel/parser'
 import { DEVELOPMENT_CHANNEL, isHostServicePackageName, manifestDigest, probePackages, readManifest, refreshDevelopmentGraph, resolveChannel, satisfiesRange, serializeManifest, validateManifest, verifyInstalledChannel, verifyInstalledHostGraph, describeDevelopmentGraph } from '../scripts/host-channel-manifest.mjs'
 
@@ -707,7 +709,15 @@ test('keeps npm release authority stage-only and bound to a verified tag', async
   assert.match(serializedRelease, /head_branch == \\"main\\"/)
   assert.match(serializedRelease, /npm stage publish/)
   const packStep = release.jobs.stage.steps.find(step => step.id === 'pack')
-  assert.match(packStep.run, /npm run coverage/)
+  const shards = release.jobs.coverage
+  assert.equal(shards.needs, 'validate-target')
+  assert.deepEqual(shards.strategy.matrix.shard, Array.from({ length: shardCount }, (_, i) => i))
+  assert.equal(shards.steps[0].with.ref, release.jobs.stage.steps[0].with.ref)
+  assert.equal(shards.permissions, undefined)
+  assert.equal(shards.environment, undefined)
+  assert.ok(shards.steps.some(step => step.run?.includes('npm run coverage -- --shard')))
+  assert.deepEqual(release.jobs.stage.needs, ['validate-target', 'coverage'])
+  assert.match(packStep.run, /npm run coverage -- --merge-shards/)
   assert.ok(packStep.run.indexOf('npm run coverage') < packStep.run.indexOf('archive='))
   assert.match(packStep.run, /npm run test:package:consumer -- "\$archive_path"/)
   assert.doesNotMatch(packStep.run, /npm install[^\n]*archive_path/)
@@ -727,4 +737,19 @@ test('daily verification retains ordinary backend tests and leaves coverage to r
   assert.doesNotMatch(manifest.scripts.verify, /coverage/)
   assert.doesNotMatch(manifest.scripts['verify:ci'], /coverage/)
   assert.equal(manifest.scripts.coverage, 'node scripts/coverage.mjs')
+})
+
+test('release shards cover every test once and reject stale or incomplete results', async () => {
+  const files = await backendTestFiles(PACKAGE_ROOT, { coverage: true })
+  const groups = partition(files)
+  assert.equal(groups.length, shardCount)
+  assert.ok(groups.every(group => group.length))
+  assert.deepEqual(groups.flat().sort(), files)
+  const identity = { sha: 'source', run: 'run', root: '/project', node: '24' }
+  const payload = { identity, index: 0, files: groups[0], result: [{ url: '/project/index.js' }] }
+  validateShard(payload, identity, 0, groups[0])
+  for (const change of [
+    { identity: { ...identity, sha: 'different' } }, { identity: { ...identity, run: 'stale' } },
+    { index: 1 }, { files: [] }, { files: groups[1] }, { result: [] },
+  ]) assert.throws(() => validateShard({ ...payload, ...change }, identity, 0, groups[0]))
 })

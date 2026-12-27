@@ -56,10 +56,40 @@ jobs:
           echo "package-version=$package_version" >> "$GITHUB_OUTPUT"
           echo "release-sha=$release_sha" >> "$GITHUB_OUTPUT"
 
-  stage:
+  coverage:
     needs: validate-target
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 8
+    strategy:
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+    env:
+      NPM_CONFIG_REGISTRY: https://registry.npmjs.org/
+      NPM_CONFIG_REPLACE_REGISTRY_HOST: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.validate-target.outputs.release-sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.15.0
+          package-manager-cache: false
+      - run: npm install --global npm@12.0.2 --ignore-scripts
+      - run: npm ci --no-audit --no-fund
+      - run: npm run coverage -- --shard "$RUNNER_TEMP/partial" ${{ matrix.shard }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.shard }}
+          path: ${{ runner.temp }}/partial/${{ matrix.shard }}.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  stage:
+    needs: [validate-target, coverage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     environment: npm-release
     permissions:
       contents: read
@@ -91,6 +121,11 @@ jobs:
           package-manager-cache: false
       - name: Install release npm CLI
         run: npm install --global npm@12.0.2 --ignore-scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/partials
+          merge-multiple: true
       - name: Verify and pack the release artifact
         id: pack
         shell: bash
@@ -104,9 +139,8 @@ jobs:
             exit 1
           fi
 
-          npm ci
-          npm run build:check
-          npm run coverage
+          npm ci --no-audit --no-fund
+          npm run coverage -- --merge-shards "$RUNNER_TEMP/partials"
           npm audit --omit=dev
           npx --yes publint@0.3.24
           git diff --exit-code

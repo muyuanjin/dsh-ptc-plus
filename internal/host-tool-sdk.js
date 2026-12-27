@@ -154,10 +154,145 @@ export function projectHostToolSchema(definition) {
   return errors.api.projectToolSchema(definition, true)
 }
 
-const inspectableValue = (await loadCandidate('@deepseek-ai/dsh-ptc-runtime'))?.PtcInspectableValue
+const ptcRuntime = await loadCandidate('@deepseek-ai/dsh-ptc-runtime')
+const inspectableValue = ptcRuntime?.PtcInspectableValue
+const ptcImage = ptcRuntime?.PtcImage
+
+function hostImageValue(image) {
+  const attachment = image.attachment
+  return {
+    path: image.path,
+    attachmentId: attachment.attachmentId,
+    width: attachment.width,
+    height: attachment.height,
+  }
+}
+
+function containsHostImage(value) {
+  if (typeof ptcImage !== 'function' || value === null || typeof value !== 'object') return false
+  const seen = new WeakSet()
+  const pending = [value]
+  while (pending.length > 0) {
+    const current = pending.pop()
+    if (current === null || typeof current !== 'object' || seen.has(current)) continue
+    seen.add(current)
+    if (current instanceof ptcImage) return true
+    if (Array.isArray(current)) {
+      for (let index = 0; index < current.length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(current, index)
+        if (descriptor !== undefined && Object.hasOwn(descriptor, 'value')) pending.push(descriptor.value)
+      }
+      continue
+    }
+    const prototype = Object.getPrototypeOf(current)
+    if (prototype === Object.prototype || prototype === null) {
+      for (const key of Object.keys(current)) {
+        const descriptor = Object.getOwnPropertyDescriptor(current, key)
+        if (descriptor !== undefined && Object.hasOwn(descriptor, 'value')) pending.push(descriptor.value)
+      }
+    }
+  }
+  return false
+}
+
+function adaptHostImages(value) {
+  if (typeof ptcImage !== 'function' || value === null || typeof value !== 'object') return value
+  if (!containsHostImage(value)) return value
+  const seen = new WeakMap()
+  const adapt = (current) => {
+    if (current === null || typeof current !== 'object') return current
+    if (current instanceof ptcImage) return hostImageValue(current)
+    if (seen.has(current)) return seen.get(current)
+    const prototype = Object.getPrototypeOf(current)
+    if (Array.isArray(current)) {
+      const next = new Array(current.length)
+      seen.set(current, next)
+      let changed = false
+      for (let index = 0; index < current.length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(current, index)
+        if (descriptor === undefined || !Object.hasOwn(descriptor, 'value')) continue
+        const adapted = adapt(descriptor.value)
+        next[index] = adapted
+        if (adapted !== descriptor.value) changed = true
+      }
+      if (!changed) {
+        seen.set(current, current)
+        return current
+      }
+      return next
+    }
+    if (prototype === Object.prototype || prototype === null) {
+      const next = prototype === null ? Object.create(null) : {}
+      seen.set(current, next)
+      let changed = false
+      for (const key of Object.keys(current)) {
+        const descriptor = Object.getOwnPropertyDescriptor(current, key)
+        if (descriptor === undefined || !Object.hasOwn(descriptor, 'value')) continue
+        const adapted = adapt(descriptor.value)
+        Object.defineProperty(next, key, {
+          value: adapted, enumerable: true, configurable: true, writable: true,
+        })
+        if (adapted !== descriptor.value) changed = true
+      }
+      if (!changed) {
+        seen.set(current, current)
+        return current
+      }
+      return next
+    }
+    return current
+  }
+  return adapt(value)
+}
 
 export function hostBindingValue(value) {
-  return typeof inspectableValue === 'function' && value instanceof inspectableValue ? value.value : value
+  if (typeof inspectableValue === 'function' && value instanceof inspectableValue) return value.value
+  return adaptHostImages(value)
+}
+
+/**
+ * The model-facing text and image blocks a host-issued PtcImage contributes
+ * to the cell result. Mirrors read_image's own envelope so the PTC mode sees
+ * the same picture a direct read_image call would carry.
+ */
+export function hostBindingImageBlocks(value) {
+  if (typeof ptcImage !== 'function' || value === null || typeof value !== 'object') return []
+  const blocks = []
+  const seen = new WeakSet()
+  const pending = [value]
+  while (pending.length > 0) {
+    const current = pending.pop()
+    if (current === null || typeof current !== 'object' || seen.has(current)) continue
+    seen.add(current)
+    if (current instanceof ptcImage) {
+      const attachment = current.attachment
+      let scaled = ''
+      if (attachment.originalDimensions !== undefined) {
+        const x = (attachment.originalDimensions.width / attachment.width).toFixed(2)
+        const y = (attachment.originalDimensions.height / attachment.height).toFixed(2)
+        const advice = x === y
+          ? `multiply coordinates by ${x}`
+          : `multiply x coordinates by ${x} and y coordinates by ${y}`
+        scaled = ` (downscaled from ${attachment.originalDimensions.width}x${attachment.originalDimensions.height} px; ${advice} to locate features in the original file)`
+      }
+      blocks.push({
+        type: 'text',
+        text: `<path>${current.path}</path>\n<type>image</type>\n<content>\n${attachment.mediaType} image, ${attachment.width}x${attachment.height} px, ${attachment.bytes} bytes${scaled}\n</content>`,
+      })
+      blocks.push({ type: 'image', attachment })
+      continue
+    }
+    if (Array.isArray(current)) {
+      for (let index = current.length - 1; index >= 0; index -= 1) pending.push(current[index])
+      continue
+    }
+    const prototype = Object.getPrototypeOf(current)
+    if (prototype === Object.prototype || prototype === null) {
+      const keys = Object.keys(current)
+      for (let index = keys.length - 1; index >= 0; index -= 1) pending.push(current[keys[index]])
+    }
+  }
+  return blocks
 }
 
 /** Executor-published transports, resolved once per executor and transport name. */

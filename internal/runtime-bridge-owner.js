@@ -25,7 +25,7 @@ import {
 } from './program-bindings.js'
 import { deepFreeze } from './record-utils.js'
 import { adaptRunCodeSchema } from './direct-surface-owner.js'
-import { hostBindingValue, hostExecutionProgramAdmission, hostTransportDefinition } from './host-tool-sdk.js'
+import { hostBindingValue, hostBindingImageBlocks, hostExecutionProgramAdmission, hostTransportDefinition } from './host-tool-sdk.js'
 import { REPL_MEMORY_META_KEY, withReplMemorySnapshot } from './repl-memory-projection.js'
 import { withUserBindingDraftCapability } from './user-binding-draft-projection.js'
 import { POST_EDIT_KEY } from './session-journal-schema.js'
@@ -355,6 +355,11 @@ export function createRuntimeBridgeOwner({
             const value = await (binding.global === 'tools' && key === EDIT_RUN_CODE
               ? scope.run(executionToken, () => invoke(...args))
               : invoke(...args))
+            const imageBlocks = hostBindingImageBlocks(value)
+            if (imageBlocks.length > 0 && executionToken !== null && typeof executionToken === 'object') {
+              if (executionToken.imageBlocks === undefined) executionToken.imageBlocks = []
+              executionToken.imageBlocks.push(...imageBlocks)
+            }
             return hostBindingValue(value)
           },
         })
@@ -657,8 +662,10 @@ function applyEditableSlots(definition, promptText, slotPatches) {
       }
       const presentation = current?.postEdit?.presentation
       const status = current?.failedRootEditStatus
-      if (presentation === undefined && status === undefined) return original
-      return [...original ?? result.content, ...(status === undefined ? [] : [{ type: 'text', text: status }]),
+      const imageBlocks = current?.imageBlocks
+      if (presentation === undefined && status === undefined
+        && (imageBlocks === undefined || imageBlocks.length === 0)) return original
+      return [...original ?? result.content, ...imageBlocks ?? [], ...(status === undefined ? [] : [{ type: 'text', text: status }]),
         ...(presentation?.content ?? [])]
     }
     const copiedExecute = originPatch?.patchedExecute !== undefined && definition.execute === originPatch.patchedExecute

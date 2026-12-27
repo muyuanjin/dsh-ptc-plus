@@ -101,9 +101,9 @@ export function valueEncodingHelp(failure) {
 }
 
 /** Only codec-owned failures acquire boundary facts; owner exceptions remain untouched. */
-export function encodeValueAtBoundary(value, options, boundary) {
+export function encodeValueAtBoundary(value, options, boundary, projectNode) {
   try {
-    return encodeValue(value, options)
+    return encodeValue(value, options, projectNode)
   } catch (error) {
     const failure = valueEncodingFailure(error)
     if (failure === undefined) throw error
@@ -121,7 +121,7 @@ function stringBytes(value) {
 }
 
 /** Encode one supported JavaScript graph into the project-owned JSON-safe wire. */
-export function encodeValue(value, options = {}) {
+export function encodeValue(value, options = {}, projectNode) {
   const limits = limitsOf(options)
   const seen = new WeakMap()
   const pending = []
@@ -170,7 +170,8 @@ export function encodeValue(value, options = {}) {
   const root = atom(value, '$')
   for (let cursor = 0; cursor < pending.length; cursor += 1) {
     const item = pending[cursor]
-    const current = item.value
+    // Project after assigning identity so aliases and cycles share one node.
+    const current = projectNode?.(item.value, item.index) ?? item.value
     if (isArray(current)) {
       if (!hasPlainArrayPrototype(current)) invalid(item.path, 'non-plain array')
       if (current.length > limits.maxArrayLength) invalid(item.path, `array length exceeds ${limits.maxArrayLength}`, 'budget')
@@ -375,7 +376,7 @@ function hydrateAtom(atom, nodes) {
 }
 
 /** Validate, hydrate, and own one canonical PTC value envelope without recursive stack growth. */
-function decodeCanonicalValue(wire, options = {}) {
+function decodeCanonicalValue(wire, options = {}, onDecoded) {
   const limits = limitsOf(options)
   const validated = validateCanonicalWire(wire, limits)
   const targets = new Array(validated.wire.nodes.length)
@@ -399,12 +400,13 @@ function decodeCanonicalValue(wire, options = {}) {
   const canonical = encodeValue(root, limits)
   const serialization = jsonStringify(canonical)
   if (serialization !== validated.serialization) throw new TypeError('non-canonical PTC value envelope')
+  onDecoded?.(targets)
   return { value: root, wire: canonical, serialization }
 }
 
 /** Validate and hydrate one canonical PTC value envelope without recursive stack growth. */
-export function decodeValue(wire, options = {}) {
-  return decodeCanonicalValue(wire, options).value
+export function decodeValue(wire, options = {}, onDecoded) {
+  return decodeCanonicalValue(wire, options, onDecoded).value
 }
 
 export function normalizeValueWire(wire, options = {}) {

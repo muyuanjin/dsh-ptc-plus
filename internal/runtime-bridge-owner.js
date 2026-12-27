@@ -25,7 +25,7 @@ import {
 } from './program-bindings.js'
 import { deepFreeze } from './record-utils.js'
 import { adaptRunCodeSchema } from './direct-surface-owner.js'
-import { hostBindingValue, hostExecutionProgramAdmission, hostTransportDefinition } from './host-tool-sdk.js'
+import { hostBindingValue, hostExecutionProgramAdmission, hostTransportDefinition, projectHostImage } from './host-tool-sdk.js'
 import { REPL_MEMORY_META_KEY, withReplMemorySnapshot } from './repl-memory-projection.js'
 import { withUserBindingDraftCapability } from './user-binding-draft-projection.js'
 import { POST_EDIT_KEY } from './session-journal-schema.js'
@@ -42,13 +42,18 @@ export const RUN_CODE = 'run_code'
 const EDIT_RUN_CODE = 'edit_run_code'
 const PLUGIN_PROGRAM_GLOBALS = new Set(['capabilities', 'code', 'repl'])
 
-function hostRunResult(result, usesOutputBlocks) {
+function hostRunResult(result, usesOutputBlocks, images = []) {
   if (!usesOutputBlocks) return result
   const { logs, ...rest } = result
-  return {
-    ...rest,
-    output: logs.map((text, index) => ({ type: 'text', text: index === 0 ? text : `\n${text}` })),
+  const output = []
+  let cursor = 0
+  for (let index = 0; index <= logs.length; index += 1) {
+    while (cursor < images.length && images[cursor].position <= index) {
+      output.push({ type: 'image', attachment: images[cursor++].attachment })
+    }
+    if (index < logs.length) output.push({ type: 'text', text: index === 0 ? logs[index] : `\n${logs[index]}` })
   }
+  return { ...rest, output }
 }
 
 function nestedRunCodeArguments(value) {
@@ -428,7 +433,7 @@ export function createRuntimeBridgeOwner({
         }),
       } : {}),
     }, 'CodeExecutionError', 'operation'))
-    return { request: { ...request, bindings: projected }, release }
+    return { request: { ...request, bindings: projected, projectHostImage }, release }
   }
 
 /**
@@ -633,8 +638,24 @@ function applyEditableSlots(definition, promptText, slotPatches) {
         ? prototype === null ? undefined : Reflect.get(prototype, 'projectContent', definition)
         : Object.hasOwn(ownProjectContent, 'value')
           ? ownProjectContent.value : ownProjectContent.get?.call(definition)
-      const original = originalProjectContent?.call(definition, exec, result)
       const current = active ? pending.get(exec) : undefined
+      // The Host compares its own output with the settled value before exposing images.
+      // Remove our completion extension only when policy retained the entire extended value.
+      const retained = current?.imageOutput !== undefined && !result.isError
+        && deepEqualJson(result.value, current.imageOutput.extended)
+      let original = originalProjectContent?.call(definition, exec,
+        retained ? { ...result, value: current.imageOutput.host } : result)
+      // Consume the Host's one-shot projection, but a replacement can equal
+      // its original logs after policy removes our completion. Keep policy content.
+      if (current?.imageOutput !== undefined && !retained) original = result.content
+      if (retained && original !== undefined && Object.hasOwn(result.value, 'result')) {
+        const value = result.value.result
+        original = [...original, { type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) }]
+      }
+      if (!usesOutputBlocks && current?.inspectedImages !== undefined && !result.isError) {
+        original = [...original ?? result.content,
+          ...current.inspectedImages.map(({ attachment }) => ({ type: 'image', attachment }))]
+      }
       const derived = current?.derivedExecution
       // Some public Host implementations omit the metadata projector for a
       // nested success. Capture its canonical value before policy; the private
@@ -677,11 +698,15 @@ function applyEditableSlots(definition, promptText, slotPatches) {
           return Promise.resolve(originalExecute.call(this, input, exec)).then(async value => {
             if (current.cellResult === undefined) return value
             const cellResult = await withEditReceipt(current, current.cellResult)
-            return {
+            const extended = {
               ...value,
               logs: cellResult.logs,
               ...(Object.hasOwn(cellResult, 'value') ? { result: cellResult.value } : {}),
             }
+            if (current.inspectedImages !== undefined) {
+              current.imageOutput = { host: value, extended: snapshotJsonValue(extended) }
+            }
+            return extended
           }, async error => {
             // A cell can throw after its editor was accepted. The Host has
             // already rendered the failure, so append only the new receipt.
@@ -781,6 +806,7 @@ function applyEditableSlots(definition, promptText, slotPatches) {
     return sessions.runTentative(current, {
       ...projected.request,
       executionToken: current,
+      onInspectedImages(images) { current.inspectedImages = images },
       ...(current.userBindings === undefined ? {} : { userBindings: current.userBindings }),
     })
       .then(execution => {
@@ -789,7 +815,7 @@ function applyEditableSlots(definition, promptText, slotPatches) {
       })
       .then(result => {
         if (current.usesOutputBlocks) current.cellResult = result
-        return hostRunResult(result, current.usesOutputBlocks)
+        return hostRunResult(result, current.usesOutputBlocks, current.inspectedImages)
       })
       .finally(projected.release)
   }

@@ -473,6 +473,7 @@
       "observables": [
         "packed plugin manifest passes the selected official Host compatibility preflight before plugin code loads",
         "Host persistence fixtures use the public SessionStore and SessionData contracts or the earlier Session constructors; the packed plugin round-trips diagnostic messages and a model-hidden plugin record, and folds stored messages during provider handback with the Host that owns the session surface",
+        "Only explicit inspection of a live host-issued image publishes an attachment. Metadata uses ordinary graph limits and preserves aliases.",
         "tool identity",
         "the shipped PTC root keeps direct run_code and scoped edit_run_code usable without an inventory. The configured adapter mounts the official root in the same scope and projects its admitted native tool schemas and output contracts, including capability closures in the prompt and the cell (scripts/dsh-execution-seam-smoke.mjs)",
         "on output-block Hosts an accepted edit waits for the outer provider to release the environment and reaches result policy with its rendered completion, including when the accepting cell throws. Recovery retains recorded values, reports missing bindings and dispatches no prior effects (scripts/dsh-packed-lifecycle-smoke.mjs)",
@@ -611,6 +612,7 @@
         "test/sdk-projection.test.js",
         "test/plugin-prompt-edit.test.js",
         "test/plugin-program-bindings.test.js",
+        "test/ptcimage-host-value.test.js",
         "test/package-contract.test.js",
         "test/dsh-host-contract.test.js",
         "test/plugin-native-call-transport.test.js",

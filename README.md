@@ -130,6 +130,8 @@ return receipt
 
 使用 `node:assert/strict` 的纯计算助手可以跨重启恢复。绑定接口会识别字符串、数字、布尔值等默认参数的类型。
 
+在支持图片的宿主中，`const img = await tools.read_image({ file_path: "sample.png" })` 返回图片信息。用 `inspect(img)` 展示图片。仅仅读取图片、复制对象或从历史恢复元数据不会展示图片。
+
 `inspect(...values)` 按顺序将值写入本格日志，受输出预算限制。验证全局绑定前，留意会话同名变量的优先级。需要保存持久检查点时，在新会话首格执行前用 `/binding skip <id>` 跳过会引入 volatile 状态的绑定。
 
 `capabilities.search()` 一次查找并返回完整接口，预算按字节计算，过长条目保持完整并给出单项读取指针；原有的 `tree()`、`find()`、`inspect()` 仍可用。

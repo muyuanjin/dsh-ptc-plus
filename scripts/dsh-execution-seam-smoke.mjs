@@ -198,6 +198,26 @@ async function main() {
         await presetScope.ctx.plugin(ptcRoot).await()
       }
     }
+    const attachment = { attachmentId: 'sha256:' + 'a'.repeat(64), mediaType: 'image/png',
+      width: 32, height: 16, bytes: 100 }
+    if (scopedRoot) {
+      root.effect(() => root.provide('attachments', { imageHostPath: () => join(consumer, 'sample.png') }))
+      root.effect(() => root.get('tools').register(defineTool({
+        name: 'read_image', description: 'Read the fixture image.',
+        parameters: { file_path: { type: 'string', required: true } },
+        output: { schema: { type: 'number' }, render: () => [{ type: 'image', attachment }] },
+        execute() { return 1 },
+      })))
+      root.effect(() => root.get('tools').register(defineTool({
+        name: 'execution_smoke_gallery', description: 'Return a nested image.',
+        parameters: {},
+        output: {
+          schema: { type: 'array', items: { type: 'json' } },
+          render: () => [{ type: 'image', attachment }],
+        },
+        execute() { return [{ type: 'image', attachment: { attachmentId: attachment.attachmentId } }] },
+      })))
+    }
     let nativeCalls = 0
     const native = defineTool({
       name: 'execution_smoke_echo', description: 'Return the supplied number.',
@@ -347,6 +367,28 @@ async function main() {
       assert.equal(printed.isError, false, JSON.stringify(printed))
       assert.deepEqual(printed.value, value)
       assert.equal(printed.content.map(block => block.text).join('\n'), text)
+    }
+    if (scopedRoot) {
+      const read = await invoke('run_code', 'stored-image', {
+        code: 'const picture = await tools.read_image({ file_path: "sample.png" }); return picture.width',
+        description: 'Store an image without showing it',
+      })
+      assert.equal(read.isError, false, JSON.stringify(read.error))
+      assert.equal(read.value.result, attachment.width)
+      assert.ok(!read.content.some(block => block.type === 'image'))
+      const shown = await invoke('run_code', 'selected-image', {
+        code: 'inspect("before", picture, "after"); return picture.height', description: 'Show the stored image',
+      })
+      assert.equal(shown.isError, false, JSON.stringify(shown.error))
+      assert.deepEqual(shown.content.filter(block => block.type === 'image'), [{ type: 'image', attachment }])
+      assert.equal(shown.value.result, attachment.height)
+      assert.match(shown.content.map(block => block.text).join(''), /before[\s\S]*after[\s\S]*16/)
+      const gallery = await invoke('run_code', 'nested-image', {
+        code: 'const gallery = await tools.execution_smoke_gallery({}); inspect(gallery[0])',
+        description: 'Select a nested image from a general tool',
+      })
+      assert.equal(gallery.isError, false, JSON.stringify(gallery.error))
+      assert.deepEqual(gallery.content.filter(block => block.type === 'image'), [{ type: 'image', attachment }])
     }
     const failedAfterPrint = await invoke('run_code', 'failed-after-print', {
       code: 'console.log("first"); console.log("second"); throw new Error("printed failure")', description: 'Preserve output on failure',

@@ -130,6 +130,8 @@ The model can use Node.js directly to read files, process data, and run programs
 
 Pure helpers using `node:assert/strict` support replay. Binding signatures infer primitive parameter types from literal defaults.
 
+On hosts with image support, `const img = await tools.read_image({ file_path: "sample.png" })` returns image metadata. Use `inspect(img)` to display the image. Reading it, copying the object or restoring metadata from history does not display it.
+
 `inspect(...values)` logs values in order within the cell output budget. Check for local names that shadow saved bindings before testing them. For durable checkpoints, use `/binding skip <id>` before the first cell of a fresh session to omit volatile bindings.
 
 `capabilities.search()` finds and returns complete interfaces in one call, budgeted in bytes, with oversized entries kept complete and given an individual retrieval reference; `tree()`, `find()`, and `inspect()` remain available.

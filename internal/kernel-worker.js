@@ -27,6 +27,7 @@ import {
 import { createReplValueObserver, supportsAwaitLexicals, previewBindingValue } from './repl-value-observer.js'
 import { createStatefulRootRuntime } from './stateful-root-runtime.js'
 import { createNativeRootDynamic } from './native-root-dynamic.js'
+import { runtimeIntrinsics } from './runtime-intrinsics.js'
 import { moduleRuntimeIntrinsics } from './compiler-intrinsics.js'
 import { compilerDescriptors } from './compiler-descriptors.js'
 import { createCellCompletionObserver } from './cell-completion.js'
@@ -298,7 +299,7 @@ function outputText(chunk) {
   return bufferToString(bufferIsBuffer(chunk) ? chunk : bufferConcat([chunk]), 'utf8')
 }
 
-function appendText(current, text) {
+function appendOutput(current, value, bytes, image = false) {
   if (current.open !== true) {
     if (!current.lateOutputReported) {
       current.lateOutputReported = true
@@ -307,14 +308,18 @@ function appendText(current, text) {
     return
   }
   if (current.outputLimited) return
-  const bytes = bufferByteLength(jsonStringify(text), 'utf8') + (current.logs.length === 0 ? 0 : 1)
+  if (current.logs.length + current.images.length > 0) bytes += 1
   if (current.logBytes + bytes > current.maxOutputBytes) {
     current.outputLimited = true
     channel.postMessage({ type: 'output-limit', id: current.id, logs: current.logs })
     return
   }
   current.logBytes += bytes
-  appendArray(current.logs, text)
+  appendArray(image ? current.images : current.logs, value)
+}
+
+function appendText(current, text) {
+  appendOutput(current, text, bufferByteLength(jsonStringify(text), 'utf8'))
 }
 
 const consoleOutput = new Writable({
@@ -338,9 +343,20 @@ const consoleView = new Console({
 defineWorkerRealmProperty(WORKER_REALM_MUTATION.STABLE, 'console',
   context, 'console', { configurable: true, value: consoleView })
 
+// Only the live reply carries this identity. Plain metadata and replay cannot mint images.
+const inspectedImages = new runtimeIntrinsics.WeakMap()
 const inspectValue = consoleView.log.bind(consoleView)
 function inspectValues(...values) {
-  for (let index = 0; index < values.length; index += 1) inspectValue(values[index])
+  for (let index = 0; index < values.length; index += 1) {
+    const selected = runtimeIntrinsics.weakMapGet(inspectedImages, values[index])
+    if (selected === undefined) inspectValue(values[index])
+    else {
+      const current = logScope.getStore()
+      if (current === undefined) continue
+      const image = { position: current.logs.length, attachment: selected.attachment }
+      appendOutput(current, image, selected.bytes, true)
+    }
+  }
 }
 
 function captureWrite(chunk, ...rest) {
@@ -1495,6 +1511,7 @@ async function sendCompletion(message, execution, userBindings, committedRedecla
     id: message.id,
     outputFence: message.outputFence,
     logs: execution.logs,
+    ...(execution.images.length === 0 ? {} : { images: execution.images }),
     ...completionDurability(execution),
     ...(bindingValues.values.length === 0 && bindingValues.unrecorded.length === 0
       ? {}
@@ -1548,6 +1565,7 @@ async function runCell(message) {
     importBindingNamespaces: message.importBindingNamespaces,
     legacyAssignedUserBindingNames: new Set(),
     logs: [],
+    images: [],
     open: true,
     outputLimited: false,
     logBytes: 2,
@@ -1727,7 +1745,14 @@ channel.on('message', (message) => {
     mapDelete(pending, message.id)
     try {
       if (message.ok) {
-        const value = decodeValue(message.value, call.valueLimits)
+        const value = decodeValue(message.value, call.valueLimits, targets => {
+          if (!Object.hasOwn(message, 'images')) return
+          const images = message.images
+          for (let index = 0; index < images.length; index += 1) {
+            const image = images[index]
+            runtimeIntrinsics.weakMapSet(inspectedImages, targets[image.index], image)
+          }
+        })
         adoptConfirmedCellDirectory(call, value)
         call.resolve(value)
       }

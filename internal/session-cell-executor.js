@@ -973,7 +973,8 @@ export class SessionCellExecutor {
       active.resolve(earlyResult('worker-exit', messageOf(error)), true)
       return
     }
-    const bytes = Buffer.byteLength(JSON.stringify({ logs, value: message.value }), 'utf8')
+    const images = message.images
+    const bytes = Buffer.byteLength(JSON.stringify({ logs, value: message.value, images }), 'utf8')
     if (bytes > active.config.maxOutputBytes) {
       active.resolve({
         logs: limitLogs(logs),
@@ -981,6 +982,7 @@ export class SessionCellExecutor {
       }, true)
       return
     }
+    if (images !== undefined && active.replay === undefined) active.request.onInspectedImages?.(images)
     let committed
     let rootBindingFacts
     try {
@@ -1140,14 +1142,18 @@ export class SessionCellExecutor {
         ? await invoke()
         : await kernel.withInitiator(agent, invoke)
       if (active.settled) return
-      const valueWire = encodeValueAtBoundary(value, active.valueLimits, 'result')
+      const images = []
+      const valueWire = encodeValueAtBoundary(value, active.valueLimits, 'result',
+        active.request.projectHostImage === undefined ? undefined
+          : (node, index) => active.request.projectHostImage(node, index, images))
       if (call !== undefined) {
         call.ok = true
         call.value = valueWire
         call.settle = active.settlementSequence++
       }
       if (active.worker === kernel.client.worker) {
-        kernel.client.post({ type: 'reply', runId: message.runId, id: message.id, ok: true, value: valueWire })
+        kernel.client.post({ type: 'reply', runId: message.runId, id: message.id, ok: true, value: valueWire,
+          ...(images.length === 0 ? {} : { images }) })
       }
     } catch (error) {
       if (active.settled) return

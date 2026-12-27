@@ -2,6 +2,14 @@
 
 本文件拥有每个 GitHub Release 的**内容取舍与写作风格**。发布流程（tag、CI 身份校验、npm staging、2FA approve）由 [publishing.md](publishing.md) 拥有；包内容由 manifest 与发布白名单拥有；面向用户的长期说明由 [README.md](../README.md) 与 [README.en.md](../README.en.md) 拥有。写 notes 时按本文件执行，不需要回看历史 Release。
 
+## 社区贡献
+
+每次发布都核对该版本采纳的外部 PR，包括维护者改写后纳入的贡献。在对应的用户可见变化旁链接 PR，并署名感谢贡献者。
+
+### v0.5.12
+
+修复了在代码单元中调用 `tools.read_image` 时图片无法传回、出现 `PTC-X001` 的问题。现在可以用 `inspect(img)` 展示读取的图片。感谢 @lsl-gh 的 [#17](https://github.com/muyuanjin/dsh-ptc-plus/pull/17)。
+
 ## 读者与边界
 
 读者是使用插件的用户。notes 只写他们需要知道的产品事实：能不能装、能不能跑、行为变了什么、坏掉的东西修好了什么、升级要做什么。

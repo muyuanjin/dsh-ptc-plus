@@ -19,7 +19,7 @@ DSH `0.2.2-rc.5` requires Node.js `>=24.9.0`. The `0.2.3-alpha.4` prerelease req
 | DeepSeek Harness | `engines.dsh: ">=0.2.1-0 <0.2.4 \|\| >=0.3.0-alpha.1 <0.3.1 \|\| >=0.4.0-alpha.3 <0.4.1"`; DSH owns version preflight, while live public extension checks and packed Host contracts establish integration |
 | Runtime | DSH TypeScript PTC mode; cells currently accept modern JavaScript syntax |
 | Node.js | `^22.19.0 || >=24.0.0` |
-| Platforms | Windows CLI/Desktop and Linux CLI/Web verified locally; macOS package tests and import smoke run in CI, while live DSH integration and Desktop require release-time smoke testing |
+| Platforms | Windows CLI/Desktop and Linux CLI/Web verified locally; macOS is outside the automated verification matrix |
 | Recommended permission | `danger-full-access` |
 
 `danger-full-access` is the primary supported experience. The worker isolates the REPL lifecycle; it is not a malicious-code sandbox. DSH continues to own native-tool scope, policy, approval, cancellation, sandboxing, and scheduling. Narrower profiles expose only their available capabilities; PTC Plus does not simulate missing authority or add another permission system.

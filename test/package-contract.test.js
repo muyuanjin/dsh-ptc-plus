@@ -679,12 +679,12 @@ test('keeps npm release authority stage-only and bound to a verified tag', async
   const verifyStep = ci.jobs.check.steps.find(step => step.name === 'Verify portable runtime contracts')
   assert.equal(verifyStep.run, 'npm run verify:ci')
   assert.equal(verifyStep.if, undefined)
-  // The five-platform matrix carries no host-channel work of its own: channels
+  // The platform matrix carries no host-channel work of its own: channels
   // are one job each, so an alpha report cannot hide behind a platform row.
-  assert.equal(ci.jobs.check.strategy.matrix.include.length, 5)
+  assert.equal(ci.jobs.check.strategy.matrix.include.length, 4)
   assert.deepEqual(ci.jobs.check.strategy.matrix.include.map(entry => [entry.os, entry.node]), [
     ['ubuntu-latest', '22.19.0'], ['ubuntu-latest', 24], ['ubuntu-latest', 26],
-    ['windows-latest', 24], ['macos-latest', 24],
+    ['windows-latest', 24],
   ])
   assert.ok(ci.jobs.check.strategy.matrix.include.every(entry => Object.keys(entry).length === 2))
   assert.deepEqual(ci.jobs['host-contracts'].strategy.matrix.channel, ['latest', 'next', 'alpha'])

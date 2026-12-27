@@ -8,25 +8,18 @@ import { PtcImage, PtcInspectableValue } from '@deepseek-ai/dsh-ptc-runtime'
 // Use the real implementations so the retained root and the new bridge share identity.
 test('a live PTC preset retaining the previous tool SDK admits the new bridge and image replies', async t => {
   const sdk = new URL('../internal/host-tool-sdk.js', import.meta.url).href
+  const previous = new URL('./retained-tool-sdk.fixture.js', import.meta.url).href
   const hooks = registerHooks({
-    load(url, context, next) {
-      if (url !== sdk) return next(url, context)
-      return { shortCircuit: true, format: 'module', source: `
-        export {
-          resolveHostExport, hostToolSdkPackage, jsonSchemaToTs, renderToolsSdk, ToolNotFoundError,
-          mountHostPtcRoot, hostExecutionProgramAdmission, hasProgramToolInventory,
-          hostProgramToolDefinitions, hostProgramToolDefinition, hostProgramToolSchemas,
-          projectHostToolSchema, hostToolExecutor, usesToolRegistryRoots, hostTransportDefinition,
-          hostTransportUnreadable, sessionExecutionAvailable, dispatchToolCall
-        } from './host-tool-sdk.js?retained'
-        import { PtcInspectableValue } from '@deepseek-ai/dsh-ptc-runtime'
-        export const hostBindingValue = value => value instanceof PtcInspectableValue ? value.value : value
-      ` }
+    resolve(specifier, context, next) {
+      const resolved = next(specifier, context)
+      if (resolved.url !== sdk || context.parentURL === previous) return resolved
+      return { shortCircuit: true, url: previous }
     },
   })
   t.after(() => hooks.deregister())
   await import('../internal/ptc-root-adapter.js')
   const retained = await import(sdk)
+  assert.equal(retained, await import(previous))
   assert.equal(Object.hasOwn(retained, 'projectHostImage'), false)
   const { fixture } = await import('./plugin-fixture.js')
   const state = fixture()

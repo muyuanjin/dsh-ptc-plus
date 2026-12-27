@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdir } from 'node:fs/promises'
+import { pauseHoverClock } from './client-hover-clock.mjs'
 import { browserClientModules } from './client-test.config.mjs'
 import { build } from 'esbuild'
 import { chromium } from 'playwright'
@@ -80,7 +81,9 @@ await runBrowserCases(selected, async (browser, item) => {
   const page = await browser.newPage({ viewport: { width, height }, hasTouch: !!item.touch,
     reducedMotion: width === 390 ? 'no-preference' : 'reduce' })
   try {
+    const timed = item.placement || item.scroll || item.touch
     await page.setContent('<style>body{margin:0;font:14px system-ui}#scroller{height:100vh;overflow:auto}#root{padding:8px}#clip{overflow:hidden;min-height:150px;margin-top:40px}</style><div id="scroller"><div id="root"></div><div style="height:2400px">Conversation content</div></div>')
+    const advance = timed ? await pauseHoverClock(page) : undefined
     await setFixtureTheme(page, theme)
     await page.evaluate(config => {
       Object.assign(window, config)
@@ -95,8 +98,16 @@ await runBrowserCases(selected, async (browser, item) => {
     const header = rows.first().locator('[aria-expanded]')
     const preview = page.locator('.ptcPlusToolHover')
     await header.waitFor()
-    const moveAway = async () => { await page.mouse.move(width - 3, height - 3); await preview.waitFor({ state: 'detached' }) }
-    const openHover = async () => { await header.hover(); await preview.waitFor() }
+    const moveAway = async () => {
+      await page.mouse.move(width - 3, height - 3)
+      if (advance) await advance(0)
+      await preview.waitFor({ state: 'detached' })
+    }
+    const openHover = async options => {
+      await header.hover(options)
+      if (advance) await advance(400)
+      await preview.waitFor()
+    }
     const assertBoundedCue = async () => {
       const cue = preview.locator('.ptcPlusToolHoverBounded')
       const footer = preview.locator('.ptcPlusToolHoverFooter')
@@ -153,30 +164,32 @@ await runBrowserCases(selected, async (browser, item) => {
       const second = await rows.last().boundingBox()
       const x = Math.floor(pointer.x + pointer.width / 2)
       const y = Math.ceil(second.y + 2)
-      const source = () => preview.locator('.ptcPlusToolCode').textContent()
+      const code = preview.locator('.ptcPlusToolCode')
+      const secondCode = code.filter({ hasText: 'second row' })
       // Moving slightly above the corner must still use the left edge.
       await page.mouse.move(x, box.y - 1)
       await page.mouse.move(x + 13, y)
-      await page.waitForTimeout(80)
-      assert.match(await source(), /preview must not execute/, id)
+      await advance(80)
+      assert.match(await code.textContent(), /preview must not execute/, id)
       await page.mouse.move(x - 10, y)
-      assert.match(await source(), /second row/, id)
+      await secondCode.waitFor()
       await moveAway()
       await openHover()
       await page.mouse.move(x + 13, y)
-      await page.waitForTimeout(350)
-      assert.match(await source(), /second row/, id + '/stationary switch')
+      await advance(299)
+      assert.match(await code.textContent(), /preview must not execute/, id + '/premature switch')
+      await advance(1)
+      await secondCode.waitFor()
       await moveAway()
       await openHover()
       await page.mouse.move(x + 13, y)
       await page.mouse.move(box.x + 8, y)
-      await page.waitForTimeout(450)
-      assert.match(await source(), /preview must not execute/, id + '/arrival')
+      await advance(450)
+      assert.match(await code.textContent(), /preview must not execute/, id + '/arrival')
       // A live conversation width change alters the next hover's usable space.
       await moveAway()
       await page.evaluate(() => document.querySelector('#root').style.width = '1100px')
-      await header.hover({ position: { x: 1000, y: 10 } })
-      await preview.waitFor()
+      await openHover({ position: { x: 1000, y: 10 } })
       assert.equal(await preview.getAttribute('data-placement'), 'bottom', id + '/right edge fallback')
       await moveAway()
       await page.evaluate(() => document.querySelector('#root').style.width = '480px')
@@ -191,7 +204,7 @@ await runBrowserCases(selected, async (browser, item) => {
     }
     if (item.touch) {
       await header.dispatchEvent('pointerover', { pointerType: 'touch' })
-      await page.waitForTimeout(700)
+      await advance(700)
       assert.equal(await preview.count(), 0, id + '/touch opened preview')
       await header.tap()
       assert.equal(await header.getAttribute('aria-expanded'), 'true', id)
@@ -199,16 +212,27 @@ await runBrowserCases(selected, async (browser, item) => {
       return
     }
     if (item.scroll) {
+      // A wheel command may return before Chromium dispatches the scroll.
+      // Advance the idle interval only once the scroll has actually happened.
+      const resetScroll = async () => {
+        await page.locator('#scroller').evaluate(node => {
+          node.addEventListener('scroll', () => { node.dataset.reset = 'done' }, { once: true })
+          delete node.dataset.reset
+          node.scrollTop = 0
+        })
+        await page.locator('#scroller[data-reset=done]').waitFor()
+        await advance(550)
+      }
       await page.evaluate(() => window.setLong())
       // Brief pointer passage must not open a card during navigation.
       await header.hover()
-      await page.waitForTimeout(300)
+      await advance(399)
       assert.equal(await preview.count(), 0, id + '/too eager')
       await page.mouse.wheel(0, 32)
-      await page.waitForTimeout(700)
+      await page.waitForFunction(() => document.querySelector('#scroller').scrollTop > 0)
+      await advance(700)
       assert.equal(await preview.count(), 0, id + '/opened during wheel navigation')
-      await page.evaluate(() => document.querySelector('#scroller').scrollTop = 0)
-      await page.waitForTimeout(550)
+      await resetScroll()
       await page.mouse.move(width - 3, height - 3)
       await openHover()
       const before = await page.evaluate(() => document.querySelector('#scroller').scrollTop)
@@ -244,8 +268,14 @@ await runBrowserCases(selected, async (browser, item) => {
           const node = document.querySelector(selector)
           return node && node.scrollTop + node.clientHeight >= node.scrollHeight - 1
         }, selector, { timeout: 3000 })
+        // At the bottom there is no scroll event to wait for. Observe the
+        // actual wheel delivery before checking that no scroll chained out.
+        await scroll.evaluate(node => {
+          node.addEventListener('wheel', () => { node.dataset.wheel = 'seen' }, { once: true, passive: true })
+        })
         await page.mouse.wheel(0, 180)
-        await page.waitForTimeout(200)
+        await page.waitForFunction(selector => document.querySelector(selector)?.dataset.wheel === 'seen', selector)
+        await advance(0)
         assert.equal(await page.evaluate(() => document.querySelector('#scroller').scrollTop), before, id)
         assert.equal(await preview.count(), 1, id)
         assert.deepEqual(await other.evaluate(offset), initial, id + '/independent scrolling')
@@ -257,23 +287,22 @@ await runBrowserCases(selected, async (browser, item) => {
       await page.mouse.wheel(0, 20)
       await preview.waitFor({ state: 'detached' })
       await page.waitForFunction(() => document.querySelector('#scroller').scrollTop > 0)
-      await page.waitForTimeout(1200)
+      await advance(1200)
       assert.equal(await preview.count(), 0, id + '/stationary pointer reopened')
       // Repeated wheel packets and their scroll events cannot re-arm dwell.
-      await page.evaluate(() => document.querySelector('#scroller').scrollTop = 0)
-      await page.waitForTimeout(550)
+      await resetScroll()
       await header.hover()
       for (let i = 0; i < 5; i++) {
+        const previous = await page.locator('#scroller').evaluate(node => node.scrollTop)
         await page.mouse.wheel(0, 4)
-        await page.waitForTimeout(140)
+        await page.waitForFunction(top => document.querySelector('#scroller').scrollTop > top, previous)
+        await advance(140)
       }
-      await page.waitForTimeout(1100)
+      await advance(1100)
       assert.equal(await preview.count(), 0, id + '/scroll crossing reopened')
-      await page.evaluate(() => document.querySelector('#scroller').scrollTop = 0)
-      await page.waitForTimeout(550)
+      await resetScroll()
       await page.mouse.move(width - 3, height - 3)
-      await header.hover()
-      await preview.waitFor()
+      await openHover()
       assert.equal(await preview.evaluate(element => getComputedStyle(element).pointerEvents), 'none', id)
       assert.equal(await preview.evaluate(element => getComputedStyle(element).overflowY), 'clip', id)
       // Outside the scrollable panes, wheel input still goes to the conversation.

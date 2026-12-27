@@ -6,6 +6,7 @@ import { join } from 'node:path'
 // Screenshots are diagnostic output; the old absolute G:\Temp paths broke CI.
 const screenshotDir = join(tmpdir(), 'dsh-ptc-plus-visual')
 await mkdir(screenshotDir, { recursive: true })
+import { pauseHoverClock } from './client-hover-clock.mjs'
 import { browserClientModules } from './client-test.config.mjs'
 import { build } from 'esbuild'
 import { browserConcurrency, runBrowserCases, selectBrowserCases } from './browser-case-runner.mjs'
@@ -328,6 +329,32 @@ if (values.list) {
   })
   await mkdir('artifacts/button-styles', { recursive: true })
   console.log(`Fallback visual: ${cases.length}/${availableCases.length} cases, ${concurrency} isolated browsers`)
+  async function checkHoverSettlement(page) {
+    await page.setContent('<div id="composer" style="position:fixed;bottom:16px;left:16px;height:60px"></div>')
+    const advance = await pauseHoverClock(page)
+    await page.evaluate(() => { window.deferCatalog = true })
+    await page.addScriptTag({ content: fixture.outputFiles[0].text })
+    await page.locator('.ptcPlusAuthorButton').hover()
+    await advance(150)
+    const hoverMenu = page.locator('.ptcPlusFallbackMenuList')
+    await hoverMenu.waitFor()
+    const trigger = await page.locator('.ptcPlusAuthorButton').boundingBox()
+    const menu = await hoverMenu.boundingBox()
+    const edge = menu.y + menu.height
+    assert.ok(edge < trigger.y, 'expected space between menu and trigger')
+    await page.mouse.move(trigger.x + trigger.width / 2, (trigger.y + edge) / 2)
+    await advance(299)
+    assert.ok(await hoverMenu.isVisible(), 'host grace expired during the crossing')
+    await hoverMenu.hover()
+    await advance(301)
+    assert.ok(await hoverMenu.isVisible(), 'arrival did not cancel the crossing timer')
+    await page.mouse.move(319, 0)
+    await advance(50)
+    await page.evaluate(() => window.settleCatalog())
+    await hoverMenu.waitFor({ state: 'hidden' })
+    await page.evaluate(() => window.disposeFixture())
+  }
+
   await runBrowserCases(cases, async (page, { family, width, theme, native, locale, viewport }) => {
     const chooseSelect = async (root, label, option) => {
       await root.getByRole('combobox', { name: label, exact: true }).click()
@@ -1625,26 +1652,10 @@ if (values.list) {
         return
       }
       if (family === 'hover-settlement') {
-        await page.goto('about:blank')
-        await page.setContent('<div id="composer" style="position:fixed;bottom:16px;left:16px;height:60px"></div>')
-        await page.evaluate(() => { window.deferCatalog = true })
-        await page.addScriptTag({ content: fixture.outputFiles[0].text })
-        await page.locator('.ptcPlusAuthorButton').hover()
-        const hoverMenu = page.locator('.ptcPlusFallbackMenuList')
-        await hoverMenu.waitFor()
-        const trigger = await page.locator('.ptcPlusAuthorButton').boundingBox()
-        const menu = await hoverMenu.boundingBox()
-        const edge = menu.y + menu.height
-        assert.ok(edge < trigger.y, 'expected space between menu and trigger')
-        await page.mouse.move(trigger.x + trigger.width / 2, (trigger.y + edge) / 2)
-        await page.waitForTimeout(230)
-        assert.ok(await hoverMenu.isVisible(), 'host grace expired during the crossing')
-        await hoverMenu.hover()
-        await page.mouse.move(319, 0)
-        await page.waitForTimeout(50)
-        await page.evaluate(() => window.settleCatalog())
-        await hoverMenu.waitFor({ state: 'hidden' })
-        await page.evaluate(() => window.disposeFixture())
+        // The lane reuses its page. Keep the virtual clock in a separate context.
+        const isolated = await page.context().browser().newPage({ reducedMotion: 'reduce' })
+        try { await checkHoverSettlement(isolated) }
+        finally { await isolated.close() }
         return
       }
 

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/deepseek-ai/deepseek-harness"><img alt="DeepSeek Harness PTC mode" src="https://img.shields.io/badge/DeepSeek%20Harness-PTC%20mode-4b6bfb"></a>
+  <a href="https://github.com/deepseek-ai/deepseek-harness"><img alt="DeepSeek Harness Agent Mode (PTC)" src="https://img.shields.io/badge/DeepSeek%20Harness-Agent%20Mode%20(PTC)-4b6bfb"></a>
   <a href="https://www.npmjs.com/package/dsh-ptc-plus"><img alt="npm version" src="https://img.shields.io/npm/v/dsh-ptc-plus?logo=npm"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg"></a>
 </p>
@@ -18,7 +18,7 @@
 
 **Let the model keep computing and revise its work within a session, with less repeated setup and fewer avoidable tool-call errors.**
 
-PTC Plus provides a stateful TypeScript computation environment for DSH's **PTC mode**. Built on a REPL, it keeps variables, functions, imports, and intermediate results available across tool calls. It extends declaration update rules and adapts module syntax, with call tolerance and code editing designed for models that repeatedly write and revise code.
+PTC Plus provides a stateful TypeScript computation environment for DSH's **Agent Mode** (formerly **PTC mode**). Built on a REPL, it keeps variables, functions, imports, and intermediate results available across tool calls. It extends declaration update rules and adapts module syntax, with call tolerance and code editing designed for models that repeatedly write and revise code.
 
 - **Keep computing**: reuse data already loaded and processed in the session.
 - **Revise directly**: update a variable or function under the same name; existing closures read the updated binding. Small changes can be sent as code deltas.
@@ -35,13 +35,15 @@ Requires the latest available official DSH release and a Node.js runtime satisfy
 dsh plugin --profile <profile> add dsh-ptc-plus
 ```
 
-Replace `<profile>` with your profile name, restart DSH, and select **PTC mode** in the session. Continuous computation, call tolerance, and global bindings are on by default. To upgrade, run `dsh plugin --profile <profile> add dsh-ptc-plus@latest` and restart that Host; see the [installation guide](docs/installation.md) for other installation methods, Desktop, the local development launcher, and troubleshooting.
+Replace `<profile>` with your profile name, restart DSH, and open **Agent Mode** (**PTC mode** on older releases). Continuous computation, call tolerance, and global bindings are on by default. To upgrade, run `dsh plugin --profile <profile> add dsh-ptc-plus@latest` and restart that Host; see the [installation guide](docs/installation.md) for other installation methods, Desktop, the local development launcher, and troubleshooting.
+
+Since DSH `0.4.1-alpha.1`, Web and Desktop default to Agent Mode and hide the picker when only one mode is available. Agent Mode keeps the `ptc` preset and calls tools through `run_code`, so the sparkle button and REPL tab still appear here. To enable Chat or Legacy (formerly Standard), go to **Settings → Session modes → Built-in → Advanced settings**.
 
 If installing 0.5.12 rolled back to an earlier version, upgrade directly to 0.5.13 or later. With an active PTC session, DSH may request a restart. Restart after installation and keep your sessions and settings.
 
 The plugin declares the DSH compatibility range `>=0.2.1-0 <0.2.4 || >=0.3.0-alpha.1 <0.3.1 || >=0.4.0-alpha.3 <0.4.1` for the Host's version preflight; public capability checks and packed tests verify integration within that range.
 
-Local PTC execution has been verified with the packed plugin on official DSH `0.2.2-rc.5`, `0.2.3-alpha.4`, `0.3.0-alpha.1` and `0.4.0-rc.1`. After upgrading the plugin and restarting DSH, native PTC registry declarations in official presets automatically use the PTC Plus adapter. Capability discovery, capability rules, empty-argument inference, misplaced native-call repair and the Cordis companion follow their corresponding settings. DSH retains the saved preset configuration. See the [installation guide](docs/installation.md#scoped-ptc-tool-registry) for custom registries.
+Local PTC execution has been verified with the packed plugin on official DSH `0.2.2-rc.5`, `0.2.3-alpha.4`, `0.3.0-alpha.1`, `0.4.0-rc.1`, `0.4.0-rc.2` and `0.4.1-alpha.2`. After upgrading the plugin and restarting DSH, native PTC registry declarations in official presets automatically use the PTC Plus adapter. Capability discovery, capability rules, empty-argument inference, misplaced native-call repair and the Cordis companion follow their corresponding settings. DSH retains the saved preset configuration. See the [installation guide](docs/installation.md#scoped-ptc-tool-registry) for custom registries.
 
 When DSH exits or restarts through its built-in updater, the plugin releases computation resources without scanning historical sessions. Unloading the plugin while DSH continues running still persists session handback notices; recovery after restart uses the session records.
 
@@ -49,9 +51,9 @@ The session shows a **REPL** tab, and wide screens show a **PTC Plus** header in
 
 ## Feature overview
 
-Default PTC mode starts every execution in a fresh environment: the previous call's variables are gone, and a change that depends on earlier results means resending the setup code. PTC Plus turns `run_code` into a session-bound TypeScript REPL and closes those gaps.
+PTC Plus turns `run_code` into a session-bound TypeScript REPL. The table compares it with a stateless Host that starts a fresh environment for each call. If the Host provides a stateful REPL, you can give it priority in settings.
 
-| Scenario | Default PTC mode | With PTC Plus |
+| Scenario | Stateless Host execution | With PTC Plus |
 | --- | --- | --- |
 | Continue processing data | Each call starts fresh, so setup code must be sent again | Variables, functions, imports, and intermediate results stay in the session for the next call |
 | Revise an existing name | No established binding can be updated, so the whole cell has to be resent | Revise variables, functions, classes, and import bindings under the same names; existing closures read updated bindings |
@@ -59,7 +61,7 @@ Default PTC mode starts every execution in a fresh environment: the previous cal
 | Use module syntax | Static `import` and `export` are invalid inside the function body | Write them directly in a cell; the plugin adapts the module syntax |
 | Omit a call summary | Missing `run_code.description` fails validation | Supply a display summary automatically so otherwise valid code proceeds |
 | Provider rejects malformed tool JSON | The whole turn ends with a provider error | A repairable call tail continues; anything else becomes a schema rejection result so the model can continue |
-| Recover a misplaced top-level tool call | Undeclared top-level calls are rejected in PTC mode | Convert the call to `run_code` when the live tool definitions uniquely identify the target and validate its arguments |
+| Recover a misplaced top-level tool call | Undeclared top-level calls are rejected | Convert the call to `run_code` when the live tool definitions uniquely identify the target and validate its arguments |
 | Locate a code error | Return the native error and stack | Map the error to the cell source; suggest an edit when a missing trailing delimiter has one verified correction |
 | Work with the current directory | Execute in the directory resolved by the Host for the current call | Relative file operations and default child processes use the session's current directory when they run, and a successful `tools.working_directory({ cd })` call, when available in the active SDK, applies to the rest of that cell; module imports keep the starting directory, and existing modules and import closures retain their source base |
 | Find tools and parameters | Read through the tool interfaces already supplied to the model | Retrieve matching interfaces in one byte-budgeted `capabilities.search` response, or list and inspect members |
@@ -128,7 +130,9 @@ The first two behaviors are on by default and can be disabled in settings. Synta
 
 ## Project files and tool capabilities
 
-The model can use Node.js directly to read files, process data, and run programs. Relative paths and child processes without an explicit `cwd` use the session's current directory when they run, so a successful `tools.working_directory({ cd })` call, when available in the active SDK, applies to the rest of that cell and matches the Host tools. Module imports and `import.meta` keep the starting directory; loaded modules, escaped import closures, and captured `require` keep their original base, and `process.chdir` is unavailable inside a cell. File, network, and other external inputs stay usable in the live environment, but a restart is not guaranteed to recover them.
+The model can use Node.js directly to read files, process data, and run programs. Relative paths and child processes without an explicit `cwd` use the session's current directory when they run. DSH removed the built-in `working_directory` tool in `0.2.2-rc.3`. Use absolute paths or set a child process's `cwd` to work elsewhere. Cells cannot use `process.chdir`.
+
+If the SDK still provides `tools.working_directory({ cd })`, a successful call applies to the rest of that cell. Module imports and `import.meta` keep the starting directory. Loaded modules, escaped import closures, and captured `require` keep their original base. File, network, and other external inputs stay usable in the live environment, but a restart is not guaranteed to recover them.
 
 Pure helpers using `node:assert/strict` support replay. Binding signatures infer primitive parameter types from literal defaults.
 
@@ -142,7 +146,7 @@ On hosts with image support, `const img = await tools.read_image({ file_path: "s
 return capabilities.search({ query: 'read file content', budgetBytes: 8192 })
 ```
 
-Search uses English/Chinese lexical matching, and a miss does not prove that a tool is unavailable. Discovery grants no additional authority, DSH still validates and schedules calls, and more usage notes are in [capability discovery](docs/runtime-reference.md#capability-discovery).
+A small budget can leave no room for a complete match. Follow the `inspect` references in `oversized` or increase `budgetBytes`. Search uses English/Chinese lexical matching, and a miss does not prove that a tool is unavailable. Discovery grants no additional authority, DSH still validates and schedules calls, and more usage notes are in [capability discovery](docs/runtime-reference.md#capability-discovery).
 
 With capability management enabled, interface changes after a DSH update append a notice when the conversation resumes: on-demand capabilities share one retrieval instruction and a list of names, full disclosure supplies complete replacement contracts, and withdrawn capabilities explicitly revoke their earlier contracts. With the accepted notice retained and no further interface changes, continuation or restart does not repeat it.
 
@@ -182,7 +186,7 @@ The settings window and the sidebar plugin configuration page are the same confi
 | Interface and resources | Resource limits | Execution time, memory, output, sampling, reclamation, and startup limits |
 | Experimental | Capabilities and context | Experimental capability management (off by default), independent statistics, common baseline, individual choices, presentation budgets, and prompt text |
 
-Everyday computation features are on by default, and **Cordis development tools are off by default** so they can be enabled when inspecting or developing DSH plugins; see the [integration notes](docs/adr/0020-optional-cordis-tools-in-ptc-mode.md).
+Everyday computation features are on by default. **Add missing official Cordis tools** is off by default. Agent Mode in DSH `0.4.1-alpha.2` already includes the read-only `cordis_inspect` tool and the `dsh-doc` Skill. You can leave this setting off. Disabling it preserves everything the Host supplies. See the [integration notes](docs/adr/0020-optional-cordis-tools-in-ptc-mode.md).
 
 Capabilities and context is an experimental group, off by default. It selects availability and disclosure for Skills, tools, and MCP capabilities by category, source, or item, and it also covers Initial prompt, Prompt recovery, Output excerpts, and Usage statistics; the switch beside its title pauses the whole group while keeping every choice, and changes apply to new sessions or to a session after an explicit refresh. The sparkle menu also opens the session capability workbench: one row per capability, stating its object, type, source, the saved availability and disclosure, the decision this session recorded, and that row's receipt, with each column header sorting by its own column. The session entrance writes only this session's record, the same table in settings edits the saved rules, and each entrance writes its own address; picking several rows records one decision for all of them while each row still writes its own record. The workbench's binding group does not wait for a batch — clicking a row's "Used in this session" or "Not used in this session" submits the same `/binding use|skip <id>` command a human types and changes whether this session uses that global entry. See the [configuration reference](docs/runtime-reference.md#configuration) for fields, defaults, and full limits.
 

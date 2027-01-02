@@ -1,8 +1,8 @@
 {
   "name": "dsh-ptc-plus",
-  "version": "0.5.13",
+  "version": "0.5.14",
   "icon": "assets/ptc-plus-icon.svg",
-  "description": "A session-bound agent-native REPL for DeepSeek Harness PTC mode.",
+  "description": "A session-bound TypeScript REPL for DeepSeek Harness Agent Mode (PTC).",
   "type": "module",
   "main": "./index.js",
   "exports": {
@@ -30,8 +30,8 @@
     "internal",
     "docs",
     "assets/ptc-plus-icon.svg",
-    "assets/dsh-ptc-plus-banner-en.webp",
-    "assets/dsh-ptc-plus-banner-zh.webp",
+    "assets/dsh-ptc-plus-banner-v2-en.webp",
+    "assets/dsh-ptc-plus-banner-v2-zh.webp",
     "assets/ptc-plus-repl-workspace-en.png",
     "assets/ptc-plus-repl-workspace-zh.png",
     "assets/ptc-plus-settings-en.png",

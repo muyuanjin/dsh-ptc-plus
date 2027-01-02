@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/deepseek-ai/deepseek-harness"><img alt="DeepSeek Harness PTC mode" src="https://img.shields.io/badge/DeepSeek%20Harness-PTC%20mode-4b6bfb"></a>
+  <a href="https://github.com/deepseek-ai/deepseek-harness"><img alt="DeepSeek Harness Agent Mode (PTC)" src="https://img.shields.io/badge/DeepSeek%20Harness-Agent%20Mode%20(PTC)-4b6bfb"></a>
   <a href="https://www.npmjs.com/package/dsh-ptc-plus"><img alt="npm version" src="https://img.shields.io/npm/v/dsh-ptc-plus?logo=npm"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg"></a>
 </p>
@@ -18,7 +18,7 @@
 
 **让模型在同一会话中持续计算、直接修订，减少重复工作和可避免的工具调用错误。**
 
-PTC Plus 为 DSH 的 **PTC 模式**提供有状态的 TypeScript 计算环境。它基于 REPL，让变量、函数、导入和中间结果跨工具调用复用；针对模型连续编写和修改代码的需要，扩展声明更新规则，并提供模块语法适配、调用容错和代码编辑能力。
+PTC Plus 为 DSH 的**智能体模式**（原 **PTC 模式**）提供有状态的 TypeScript 计算环境。它基于 REPL，让变量、函数、导入和中间结果跨工具调用复用；针对模型连续编写和修改代码的需要，扩展声明更新规则，并提供模块语法适配、调用容错和代码编辑能力。
 
 - **接着算**：读取和整理过的数据留在会话里，下一次调用直接继续。
 - **直接改**：同名修订变量或函数，已有闭包读取更新后的绑定；小改动可以只发送代码差异。
@@ -35,13 +35,15 @@ PTC Plus 为 DSH 的 **PTC 模式**提供有状态的 TypeScript 计算环境。
 dsh plugin --profile <profile> add dsh-ptc-plus
 ```
 
-把 `<profile>` 换成实际 profile 名称，重启 DSH，在会话中选择 **PTC 模式**。连续计算、调用容错和全局绑定默认开启；升级用 `dsh plugin --profile <profile> add dsh-ptc-plus@latest` 再重启宿主，其他安装方式、Desktop、本地开发启动器和故障排查见[安装指南](docs/installation.md)。
+把 `<profile>` 换成实际 profile 名称，重启 DSH，打开**智能体模式**（旧版选择 **PTC 模式**）。连续计算、调用容错和全局绑定默认开启；升级用 `dsh plugin --profile <profile> add dsh-ptc-plus@latest` 再重启宿主，其他安装方式、Desktop、本地开发启动器和故障排查见[安装指南](docs/installation.md)。
+
+从 DSH `0.4.1-alpha.1` 起，Web 和桌面端默认使用智能体模式，只有一个可选模式时会隐藏选择器。它沿用 `ptc` 预设，模型通过 `run_code` 调用工具，所以星光按钮和 REPL 页签仍在这里。需要聊天模式或传统模式（原标准模式）时，在**设置 → 会话模式 → 内置 → 高级设置**中开启。
 
 如果安装 0.5.12 时回滚到旧版，可直接升级到 0.5.13 或更高版本。已有 PTC 会话时，DSH 可能提示需要重启。安装完成后重启即可，无需删除会话或重置配置。
 
 插件声明 DSH 兼容范围 `>=0.2.1-0 <0.2.4 || >=0.3.0-alpha.1 <0.3.1 || >=0.4.0-alpha.3 <0.4.1`，由宿主执行版本预检；范围内的接口适配仍通过公共能力检查与打包测试验证。
 
-已验证官方 npm 版 `0.2.2-rc.5`、`0.2.3-alpha.4`、`0.3.0-alpha.1` 和 `0.4.0-rc.1` 的本地 PTC 执行。升级插件并重启 DSH 后，官方 preset 中的原生 PTC 注册表声明会自动接入 PTC Plus 适配器，能力清单、能力规则、安全省略空参数、原生工具误调用修复和 Cordis 伴随功能随对应设置使用。用户保存的 preset 配置由 DSH 保管。自定义注册表的接入方式见[安装指南](docs/installation.md#scoped-ptc-tool-registry)。
+已验证官方 npm 版 `0.2.2-rc.5`、`0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.4.0-rc.1`、`0.4.0-rc.2` 和 `0.4.1-alpha.2` 的本地 PTC 执行。升级插件并重启 DSH 后，官方 preset 中的原生 PTC 注册表声明会自动接入 PTC Plus 适配器，能力清单、能力规则、安全省略空参数、原生工具误调用修复和 Cordis 伴随功能随对应设置使用。用户保存的 preset 配置由 DSH 保管。自定义注册表的接入方式见[安装指南](docs/installation.md#scoped-ptc-tool-registry)。
 
 退出或通过内置更新重启 DSH 时，插件释放计算资源，不遍历历史会话。运行中单独卸载插件仍会持久化会话交接提示；重启后的状态恢复沿用会话记录。
 
@@ -49,9 +51,9 @@ dsh plugin --profile <profile> add dsh-ptc-plus
 
 ## 功能概览
 
-默认 PTC 模式的每次调用都从新环境开始：上次的变量已经不在了，想改动依赖前面的结果就只能重发准备代码。PTC Plus 把 `run_code` 变成会话级的 TypeScript REPL，补上这些差距。
+PTC Plus 把 `run_code` 变成会话级的 TypeScript REPL。下表以宿主每次调用都启动新环境的无状态执行方式为对照。宿主提供有状态 REPL 时，也可以在设置中选择“官方 REPL 模式优先”。
 
-| 场景 | 默认 PTC 模式 | 使用 PTC Plus |
+| 场景 | 宿主无状态执行 | 使用 PTC Plus |
 | --- | --- | --- |
 | 接着上一次处理数据 | 每次从新环境开始，准备代码要重新发送 | 变量、函数、导入和中间结果留在会话里，下一次调用直接继续 |
 | 修订已有的名称 | 没有已建立的绑定可更新，只能重发整段代码 | 同名修订变量、函数、类和导入绑定，已有闭包读取更新后的值 |
@@ -59,7 +61,7 @@ dsh plugin --profile <profile> add dsh-ptc-plus
 | 使用模块语法 | 函数体里不能直接写静态 `import` / `export` | 在 cell 中直接写，插件自动适配模块语法 |
 | 调用漏填摘要 | 缺少 `run_code.description` 时校验失败 | 自动补充显示摘要，其余参数合法的代码继续执行 |
 | 提供方拒绝畸形工具 JSON | 整个 turn 以 provider 错误终止 | 可修复的调用尾部继续执行，其余转为 schema 拒绝结果，模型继续下一步 |
-| 误发顶层工具调用 | PTC 模式下未声明的顶层调用被拒绝 | 当前工具定义能唯一确认目标且参数合法时，转为对应的 `run_code` |
+| 误发顶层工具调用 | 未声明的顶层调用被拒绝 | 当前工具定义能唯一确认目标且参数合法时，转为对应的 `run_code` |
 | 定位代码错误 | 只返回原生错误与堆栈 | 对应到 cell 源码位置；末尾缺少闭合符且修正可唯一验证时给出编辑建议 |
 | 访问当前目录 | 按宿主为当前调用解析的目录执行 | 相对文件操作和默认子进程按执行时的会话当前目录解析，宿主提供 `tools.working_directory` 时，格内成功切换目录会立即作用于本格剩余语句；模块导入保持进入目录，旧模块和导入闭包保留原来源 |
 | 查找工具和参数 | 只能翻已经提供给模型的工具说明 | 用 `capabilities.search` 一次取得匹配接口，按字节限制响应；也可列目录或单项检查 |
@@ -128,7 +130,9 @@ return receipt
 
 ## 项目文件与工具能力
 
-模型可以直接用 Node.js 读文件、处理数据、跑程序。相对路径和没指定 `cwd` 的子进程按执行时的会话当前目录解析：当前 SDK 提供 `tools.working_directory({ cd })` 且调用成功后，本格剩余操作就用新目录，与宿主工具同一基准。模块导入和 `import.meta` 仍按进入目录，已加载模块、旧导入闭包和已捕获的 `require` 保留原来源；`process.chdir` 在 cell 内不可用。文件、网络等外部输入在当前环境里可以继续用，但不保证跨重启还能恢复。
+模型可以直接用 Node.js 读文件、处理数据、跑程序。相对路径和没指定 `cwd` 的子进程按执行时的会话当前目录解析。DSH 从 `0.2.2-rc.3` 起移除了内置的 `working_directory` 工具。要在其他目录操作文件，可以用绝对路径，或为子进程指定 `cwd`。cell 内不能使用 `process.chdir`。
+
+如果宿主 SDK 仍提供 `tools.working_directory({ cd })`，切换成功后，本格剩余操作就用新目录。模块导入和 `import.meta` 仍按进入目录解析，已加载模块、旧导入闭包和已捕获的 `require` 保留原来源。文件、网络等外部输入在当前环境里可以继续用，但不保证跨重启还能恢复。
 
 使用 `node:assert/strict` 的纯计算助手可以跨重启恢复。绑定接口会识别字符串、数字、布尔值等默认参数的类型。
 
@@ -142,7 +146,7 @@ return receipt
 return capabilities.search({ query: 'read file content', budgetBytes: 8192 })
 ```
 
-搜索按中英文词法匹配，没匹配到不代表工具不存在。发现工具不会增加权限，实际调用仍由 DSH 校验和调度，更多用法见[能力发现](docs/runtime-reference.md#capability-discovery)。
+预算较小时，即使命中也可能放不下任何完整接口。可查看 `oversized` 中的 `inspect` 指针，或增大 `budgetBytes`。搜索按中英文词法匹配，没匹配到不代表工具不存在。发现工具不会增加权限，实际调用仍由 DSH 校验和调度，更多用法见[能力发现](docs/runtime-reference.md#capability-discovery)。
 
 启用能力管理时，DSH 更新造成的接口变化会在续聊时追加通知：按需能力共用一条查询提示和名称列表，完整披露项提供完整新契约，已撤下项明确撤销旧说明；已接受的通知仍保留且接口未再变化时，继续会话或重启不会重复通知。
 
@@ -184,7 +188,7 @@ return capabilities.search({ query: 'read file content', budgetBytes: 8192 })
 
 新会话尚未开始时，调整能力或全局绑定只更新初始配置，不发送或排队发送变更说明；首轮使用调整后的配置。
 
-面向日常计算的功能默认开启，**Cordis 开发工具默认关闭**，要检查或开发 DSH 插件时再打开，详见[集成说明](docs/adr/0020-optional-cordis-tools-in-ptc-mode.md)。
+日常计算功能默认开启。**补充官方 Cordis 工具**默认关闭，只补齐宿主缺少的官方工具和配套 Skill。DSH `0.4.1-alpha.2` 的智能体模式已自带只读的 `cordis_inspect` 和 `dsh-doc`，无需打开此项。关闭它也会保留宿主自带的能力。详见[集成说明](docs/adr/0020-optional-cordis-tools-in-ptc-mode.md)。
 
 “能力与上下文”是实验性设置，默认关闭。打开后可以按类别、来源和单项选择 Skills、Tools 和 MCP 能力的启停与说明方式，初始提示、提示恢复、输出节选和使用统计也在这里；标题旁的总开关一次暂停整组并保留原有选择，改动对新会话或明确刷新后的会话生效。星光菜单里还有一个会话能力工作台，每个能力一行，分列陈述对象、类型、来源、已保存的启用与披露、本会话记录的决定以及这一行的回执，点击列头可按该列排序：会话入口只写本会话的记录，设置页里的同一张表改的是保存的规则，两个入口各写自己的地址；勾选多行可以一次写下同一个决定，每行仍然各写一条记录。工作台的绑定组不经过批量选择，点击某一行的“本会话使用/本会话不使用”立即提交人类输入的同一条 `/binding use|skip <id>` 命令，改的是本会话对该全局条目的取用。字段、默认值和完整限制见[配置参考](docs/runtime-reference.md#configuration)。
 

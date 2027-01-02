@@ -190,7 +190,17 @@ async function verifyReplLayout(state) {
     const scroller = document.querySelector('[data-conversation-scroll]')
     const frame = scroller.getBoundingClientRect()
     const handles = [...document.querySelectorAll('[data-width-handle]')]
-      .map(handle => ({ display: getComputedStyle(handle).display, height: handle.getBoundingClientRect().height }))
+      .map(handle => {
+        const rect = handle.getBoundingClientRect()
+        const x = rect.left + rect.width / 2
+        const top = Math.max(rect.top, bounds.top)
+        const bottom = Math.min(rect.bottom, bounds.bottom)
+        // Some Hosts keep the transcript controls mounted behind the active view.
+        const hits = rect.width > 0 && bottom > top && x >= bounds.left && x < bounds.right
+          ? [0.1, 0.5, 0.85].filter(fraction => handle.contains(
+            document.elementFromPoint(x, top + (bottom - top) * fraction))) : []
+        return { width: rect.width, height: rect.height, hits }
+      })
     const intercepted = []
     for (const x of [0.05, 0.25, 0.5, 0.75, 0.95]) {
       for (const y of [0.25, 0.5, 0.85]) {
@@ -205,8 +215,8 @@ async function verifyReplLayout(state) {
         return 'value' in input ? input.value : input.textContent
       })() }
   })
-  assert.ok(metrics.handles.every(handle => handle.display === 'none' && handle.height === 0),
-    `${state}: transcript width handles remain active`)
+  assert.ok(metrics.handles.every(handle => handle.hits.length === 0),
+    `${state}: transcript width handles intercept the REPL at ${metrics.width}px`)
   assert.deepEqual(metrics.intercepted, [], `${state}: host chrome intercepts the REPL view`)
   assert.ok(Math.abs(metrics.console.height - metrics.frame.height) <= 1, `${state}: REPL did not fill the view`)
   assert.ok(metrics.scrollHeight <= metrics.clientHeight + 1, `${state}: REPL escaped its scrollport`)
@@ -1010,7 +1020,7 @@ async function verifyWorkbenchDraftTakeover() {
       'The completed hidden save left the draft editable')
     assert.equal(await idInput.inputValue(), draft.id)
     assert.equal(await workbench.locator('.ptcPlusWorkbenchFeedback').innerText(),
-      'Entry saved; it takes effect from the next run_code request.')
+      SETTINGS_COPY.en['bindings.saved'])
     const saves = calls.calls.filter(call => call.operation === 'save')
     assert.equal(saves.length, 1, `Expected exactly one save request, saw ${saves.length}`)
     assert.equal(saves[0].payload.intent, 'create')
@@ -1537,6 +1547,17 @@ export async function main(argv = process.argv.slice(2)) {
       const composer = page.locator(composerSelector)
       await composer.waitFor({ timeout: 30000 })
       await rpc('session/flush', { cwd: workspace })
+      const cordis = () => rpc('session/cordis', { cwd: workspace })
+      const baseline = await cordis()
+      if (baseline !== null) {
+        assert.equal(baseline.inspect, baseline.builtIn)
+        assert.ok(baseline.provider && baseline.provider !== 'ptc-plus-cordis')
+        await rpc('settings/update', { ns: 'ptc-plus', patch: { cordisToolsEnabled: true } })
+        assert.deepEqual(await cordis(), { ...baseline, inspect: true, original: baseline.builtIn })
+        await rpc('settings/update', { ns: 'ptc-plus', patch: { cordisToolsEnabled: false } })
+        assert.deepEqual(await cordis(), baseline)
+        console.log('Verified Cordis enable and disable with the original Host registrations', baseline)
+      }
       const beforeMenu = await sessionLogBytes()
       const workspaceHeader = `"cwd":${JSON.stringify(workspace)}`
       assert.ok(beforeMenu.some(([, source]) => source.includes(workspaceHeader)),

@@ -1124,6 +1124,7 @@ if (values.list) {
           assert.equal(before.anchorTop - after.anchorTop, 104, `${label}: layout did not move the trigger`)
           assert.equal(before.budget - after.budget, 104, `${label}: stale catalog height budget`)
           assert.ok(Math.abs(before.menuBottom - after.menuBottom - 104) <= 2, `${label}: menu did not follow the trigger`)
+          assert.ok(after.menuBottom <= after.anchorTop, `${label}: menu overlaps the moved trigger`)
           await assertSparkleMenuLayout(menu, `${label}/moved composer`)
           await page.locator('#composer').evaluate(element => { element.style.bottom = '16px' })
           await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))

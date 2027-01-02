@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "PTC Plus",
-    "description": "面向 DeepSeek Harness PTC 模式的会话级 Agent 原生 REPL。"
+    "description": "为 DeepSeek Harness 智能体模式（原 PTC 模式）提供会话级 TypeScript REPL。"
   }
 }

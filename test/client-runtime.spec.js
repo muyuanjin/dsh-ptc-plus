@@ -1037,7 +1037,7 @@ test('the Plugins page claims the row-configuration seat only while it is mounte
   await runtime.flush()
   expect(runtime.slots.entries(ROW_CONFIG_SLOT).map(entry => entry.options.key)).toEqual([ROW_CONFIG_KEY])
   expect(view.container.querySelector('[data-view=summary] .ptcPlusDescription').textContent)
-    .toBe('The session-bound TypeScript REPL for PTC mode.')
+    .toBe('A session-bound TypeScript REPL for Agent Mode (PTC).')
   const form = view.container.querySelector('[data-view=page]')
   expect([...form.querySelectorAll('.ptcPlusSettingsModuleTitle')].map(title => title.textContent))
     .toEqual(['Core workspace', 'Extensions and tolerance', 'Interface and resources', 'Experimental'])
@@ -1065,7 +1065,7 @@ test('the plugin row seat renders both views when the page declares it first', a
   expect(view.container.querySelector('[data-general-settings]').textContent).toBe('')
   const summary = view.container.querySelector('[data-view=summary]')
   expect(summary.querySelector('.ptcPlusFields')).toBeNull()
-  expect(summary.textContent).toBe('The session-bound TypeScript REPL for PTC mode.')
+  expect(summary.textContent).toBe('A session-bound TypeScript REPL for Agent Mode (PTC).')
   const form = view.container.querySelector('[data-view=page]')
   expect([...form.querySelectorAll('.ptcPlusGroupTitle')].map(title => title.textContent))
     .toEqual([ 'REPL syntax', 'State and recovery', 'Tool extensions', 'Tool call tolerance', 'Interface display', 'Resource limits', 'Capabilities and context'])
@@ -1147,7 +1147,7 @@ test('the settings-section seat stays the only claim where the generation declar
   const card = view.container.querySelector('.ptcPlusCard')
   expect(card.querySelector('.ptcPlusHeader')).not.toBeNull()
   expect(card.querySelector('.ptcPlusBody').hasAttribute('hidden')).toBe(true)
-  expect(card.querySelector('.ptcPlusDescription').textContent).toBe('The session-bound TypeScript REPL for PTC mode.')
+  expect(card.querySelector('.ptcPlusDescription').textContent).toBe('A session-bound TypeScript REPL for Agent Mode (PTC).')
 })
 
 test('the code console uses the unsaved draft, retains history and releases only its temporary environment', async () => {
@@ -1364,7 +1364,9 @@ test('REPL observations and shared workbench remain separate from session execut
     })
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>
       :root{font-family:Arial,sans-serif;color:#202124;background:#fff;--dsw-alias-label-primary:#202124;--dsw-alias-label-secondary:#555;--dsw-alias-label-tertiary:#666;--dsw-alias-label-primary-foreground:#fff;--dsw-alias-bg-layer-2:#fff;--dsw-alias-bg-layer-3:#fff;--dsw-alias-border-l2:#e0e1e3;--dsw-alias-border-l3:#bbb;--dsw-alias-border-l4:#ddd;--dsw-alias-button-primary-fill:#242629;--dsw-alias-state-success-primary:#168052;--dsw-alias-markdown-code-block:#f6f7f8;--dsw-alias-interactive-primary:#365bbb;--dsw-alias-bg-mask-1:#0005}
-      body{margin:0}button,input,textarea,select{font-family:inherit}*{box-sizing:border-box}
+      body{margin:0}
+      ${snapshot.matches('.ptcPlusConsole') ? 'body{display:flex;flex-direction:column;height:100dvh}' : ''}
+      button,input,textarea,select{font-family:inherit}*{box-sizing:border-box}
       ${primitives.__testStyles}\n${editorStyles}\n${document.getElementById('ptc-plus-client-style').textContent}
       </style></head><body>${snapshot.outerHTML}</body></html>`
     await mkdir(process.env.PTC_BINDING_UI_FIXTURE, { recursive: true })

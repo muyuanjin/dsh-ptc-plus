@@ -197,19 +197,23 @@ export async function resolveCompanionSkillResource(agentPresets, options = {}) 
   throw new Error(`ptc-plus: the active DSH installation does not publish a loadable official companion Skill through its package-resolution surface`)
 }
 
-async function requireCompanionSkill(agent, skills, skillName) {
-  const lookup = {
-    cwd: agent.session?.header?.cwd,
-    scope: agent,
-  }
-  const owned = (await skills.list(lookup)).filter(skill => skill?.provider === CORDIS_SKILL_PROVIDER)
+function matchesOfficialSkill(skill, skillName, path) {
+  return skill?.name === skillName && skill.path === path && skill.resourceBase?.host === undefined
+}
+
+async function requireCompanionSkill(skills, lookup, skillName, hostSkillPath) {
+  const catalog = await skills.list(lookup)
+  const owned = hostSkillPath === undefined
+    ? catalog.filter(skill => skill?.provider === CORDIS_SKILL_PROVIDER)
+    : catalog.filter(skill => matchesOfficialSkill(skill, skillName, hostSkillPath))
   const summary = owned[0]
   if (owned.length !== 1 || summary?.name !== skillName
     || summary.invocation?.modelInvocable !== true) {
     throw new Error(`ptc-plus: official Cordis Skill provider must publish exactly ${JSON.stringify(skillName)} as model-invocable`)
   }
   const skill = await skills.get(skillName, lookup)
-  if (skill?.provider !== CORDIS_SKILL_PROVIDER
+  if (skill == null || skill.provider !== summary.provider
+    || (hostSkillPath !== undefined && !matchesOfficialSkill(skill, skillName, hostSkillPath))
     || skill.invocation?.modelInvocable !== true
     || typeof skill.content !== 'string'
     || skill.content.length === 0) {
@@ -435,33 +439,43 @@ export function createCordisToolsOwner(
     mount.activation = Promise.resolve().then(async () => {
       const { agentPresets, skills } = requireCompanionServices(agent)
       const { skillRoot, skillName } = await resolveCompanionSkillResource(agentPresets, skillResolution)
-      const scopedSkillPlugin = exactCompanionSkillPlugin(skillFilesystemPlugin, skillName)
       if (mount.disposed) return
-
-      const skillFiber = agent.ctx.plugin(scopedSkillPlugin, {
-        providerName: CORDIS_SKILL_PROVIDER,
-        includeDefaultRoots: false,
-        bundledSkillDir: skillRoot,
-        watch: false,
-      })
-      if (typeof skillFiber?.dispose !== 'function') {
-        throw new Error('ptc-plus: DSH Context.plugin did not return a disposable Cordis Skill fiber')
+      // Only the active revision joined by this agent proves tool ownership.
+      // The filesystem provider can already serve the Skill on its own.
+      const hostTools = agentPresets.inspectCompositions?.(agent.ctx).some(composition =>
+        composition.modules.some(row => row.moduleName === '@deepseek-ai/dsh-tool-cordis'))
+      const lookup = { cwd: agent.session?.header?.cwd, scope: agent }
+      const path = join(skillRoot, skillName, 'SKILL.md')
+      const hostSkill = (await skills.list(lookup)).some(skill => matchesOfficialSkill(skill, skillName, path))
+      if (mount.disposed) return
+      if (!hostSkill) {
+        const scopedSkillPlugin = exactCompanionSkillPlugin(skillFilesystemPlugin, skillName)
+        const skillFiber = agent.ctx.plugin(scopedSkillPlugin, {
+          providerName: CORDIS_SKILL_PROVIDER,
+          includeDefaultRoots: false,
+          bundledSkillDir: skillRoot,
+          watch: false,
+        })
+        if (typeof skillFiber?.dispose !== 'function') {
+          throw new Error('ptc-plus: DSH Context.plugin did not return a disposable Cordis Skill fiber')
+        }
+        mount.fibers.push(skillFiber)
+        requireFiberServices(agent, skillFiber, 'Cordis Skill')
+        await Promise.resolve(skillFiber)
+        if (mount.disposed) return
       }
-      mount.fibers.push(skillFiber)
-      requireFiberServices(agent, skillFiber, 'Cordis Skill')
-      await Promise.resolve(skillFiber)
-      if (mount.disposed) return
-
-      const cordisFiber = agent.ctx.plugin(scopedCordisPlugin)
-      if (typeof cordisFiber?.dispose !== 'function') {
-        throw new Error('ptc-plus: DSH Context.plugin did not return a disposable Cordis tool fiber')
+      if (!hostTools) {
+        const cordisFiber = agent.ctx.plugin(scopedCordisPlugin)
+        if (typeof cordisFiber?.dispose !== 'function') {
+          throw new Error('ptc-plus: DSH Context.plugin did not return a disposable Cordis tool fiber')
+        }
+        mount.fibers.push(cordisFiber)
+        requireFiberServices(agent, cordisFiber, 'Cordis tool')
+        await Promise.resolve(cordisFiber)
+        if (mount.disposed) return
       }
-      mount.fibers.push(cordisFiber)
-      requireFiberServices(agent, cordisFiber, 'Cordis tool')
-      await Promise.resolve(cordisFiber)
-      if (mount.disposed) return
 
-      await requireCompanionSkill(agent, skills, skillName)
+      await requireCompanionSkill(skills, lookup, skillName, hostSkill ? path : undefined)
       if (mount.disposed) return
       mount.activated = true
     }).catch(async error => {
@@ -522,7 +536,8 @@ export function createCordisToolsOwner(
     const agent = context?.scope
     if (agent === undefined || mounts.get(agent)?.activated === true) return next()
     await installForHost(agent)
-    if (disposed || mounts.get(agent)?.activated !== true) return next()
+    const mount = mounts.get(agent)
+    if (disposed || mount?.activated !== true || mount.fibers.length === 0) return next()
     if (typeof ctx.systemPrompt?.assemble !== 'function') {
       throw new Error('ptc-plus: cordisToolsEnabled requires the DSH systemPrompt.assemble API')
     }

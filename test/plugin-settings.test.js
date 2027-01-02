@@ -1270,6 +1270,8 @@ test('startup settings mount Cordis tools before the first PTC request', async (
     assert.match(scoped, /can be reused after an error/)
     assert.match(scoped, /repeat the call only when its retry rules and current results establish that it is safe/)
     assert.doesNotMatch(guidance(await ctx.systemPrompt.assemble()), /Cordis plugin source|Cordis parse/)
+    ctx.tools.schemas = () => [{ name: 'cordis_inspect' }]
+    assert.doesNotMatch(guidance(await ctx.systemPrompt.assemble({ scope: agent })), /Cordis plugin source/)
   } finally {
     for (const cleanup of cleanups.reverse()) await cleanup()
   }

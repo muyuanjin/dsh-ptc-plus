@@ -329,6 +329,63 @@ function ownerContext(initialAgents = [], options = {}) {
   }
 }
 
+test('Cordis owner supplements tools and the official Skill independently in the joined revision', async () => {
+  for (const hostTools of [false, true]) {
+    for (const hostSkill of [false, true]) {
+      const agent = scopedAgent('same-preset')
+      const modules = [{ moduleName: '@deepseek-ai/dsh-tool-cordis' }]
+      agent.ctx.get('agentPresets').inspectCompositions = context => {
+        assert.equal(context, agent.ctx)
+        return [{ id: 'ptc', modules: hostTools ? modules : [] }]
+      }
+      if (hostTools) agent.definitions.set('cordis_inspect', { name: 'cordis_inspect' })
+      if (hostSkill) {
+        const skill = {
+          name: CORDIS_SKILL_NAME, provider: 'filesystem', invocation: { modelInvocable: true },
+          path: join(CORDIS_SKILL_DIRECTORY, CORDIS_SKILL_NAME, 'SKILL.md'),
+        }
+        agent.skillProviders.set('filesystem', {
+          list: () => [skill], get: () => ({ ...skill, content: 'Official Skill' }),
+        })
+      }
+      const host = ownerContext([])
+      const owner = createCordisToolsOwner(host.ctx)
+      await owner.ready
+      await host.emit('agent/created', { agent })
+      await host.ctx.systemPrompt.assemble({ scope: agent })
+      assert.deepEqual(host.warnings, [])
+      assert.equal(agent.pluginCalls, hostTools ? 0 : 1)
+      assert.equal(agent.skillPluginCalls, hostSkill ? 0 : 1)
+      assert.equal(agent.skillCatalog.has(CORDIS_SKILL_NAME), true)
+      await owner.dispose()
+      assert.equal(agent.skillProviders.has('filesystem'), hostSkill)
+      assert.equal(agent.skillCatalog.has(CORDIS_SKILL_NAME), hostSkill)
+      assert.equal(agent.definitions.has('cordis_inspect'), hostTools)
+      assert.equal(agent.definitions.has(TEST_CORDIS_TOOL_NAMES[0]), false)
+    }
+  }
+})
+
+test('Cordis owner rejects a shadowed official Skill and rolls back only its own contributions', async () => {
+  for (const foreignSummary of [false, true]) {
+    const agent = scopedAgent('shadow')
+    const foreign = {
+      name: CORDIS_SKILL_NAME, provider: 'filesystem', invocation: { modelInvocable: true },
+      path: join(tmpdir(), 'other', 'SKILL.md'), content: 'Unrelated Skill',
+    }
+    agent.skillProviders.set('filesystem', {
+      list: () => [{ ...foreign, path: foreignSummary ? foreign.path : join(CORDIS_SKILL_DIRECTORY, CORDIS_SKILL_NAME, 'SKILL.md') }],
+      get: () => foreign,
+    })
+    const owner = createCordisToolsOwner(ownerContext([agent]).ctx)
+    await assert.rejects(owner.ready, /is not loadable/)
+    assert.equal(agent.skillPluginCalls, foreignSummary ? 1 : 0)
+    assert.deepEqual([...agent.skillProviders.keys()], ['filesystem'])
+    assert.equal(agent.definitions.has(TEST_CORDIS_TOOL_NAMES[0]), false)
+    await owner.dispose()
+  }
+})
+
 test('Cordis owner scopes official tools to current and future PTC agents', async () => {
   const current = scopedAgent('current')
   const native = scopedAgent('native', { ptc: false })

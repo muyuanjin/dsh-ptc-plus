@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "PTC Plus",
-    "description": "A session-bound agent-native REPL for DeepSeek Harness PTC mode."
+    "description": "A session-bound TypeScript REPL for DeepSeek Harness Agent Mode (PTC)."
   }
 }

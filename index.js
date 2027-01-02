@@ -484,7 +484,8 @@ function installPtCRuntime(ctx, resolvedConfig, seam, toolSchemasForAgent, toolS
         const scope = context?.scope
         const policies = guidancePolicies(activeConfig)
         const cordisToolsEnabled = policies.cordisToolsEnabled
-          && toolSchemasForAgent(scope, admission).some(schema => typeof schema.name === 'string' && schema.name.startsWith('cordis_'))
+          && toolSchemasForAgent(scope, admission).some(schema =>
+            typeof schema.name === 'string' && schema.name.startsWith('cordis_') && !schema.name.startsWith('cordis_inspect'))
         return replGuidance({ ...policies, cordisToolsEnabled }, resolvePromptTextConfig(activeConfig),
           programToolInventoryAvailable(scope, admission))
       },

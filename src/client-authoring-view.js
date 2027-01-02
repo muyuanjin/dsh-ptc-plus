@@ -210,6 +210,8 @@ export function createAuthoringView(React, deps) {
       if (!anchor) return null
       const rect = anchor.getBoundingClientRect()
       const style = menuBodyRef.current?.style
+      // Budget the whole menu, including its border and padding, between the
+      // viewport inset (12px) and the gap above the trigger (4px).
       const space = `${Math.max(0, rect.top - 16)}px`
       if (style && style.getPropertyValue('--ptc-plus-menu-space') !== space) {
         style.setProperty('--ptc-plus-menu-space', space)

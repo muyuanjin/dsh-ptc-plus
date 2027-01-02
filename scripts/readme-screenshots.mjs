@@ -52,8 +52,7 @@ const REPL_VIEWPORT = Object.freeze({ width: 1440, height: 1200 })
 /** Every captured surface is Host- or plugin-owned; the capture only locates it. */
 const COMPOSER_SELECTOR = '[data-composer-seat] :is(textarea, [contenteditable=true])'
 const SIDEBAR_TOGGLE = 'button[class*="_toggle"]'
-const SESSION_ROW = '[class*="_sessionRow"]'
-const HOST_SETTINGS_BUTTON = Object.freeze({ zh: '设置', en: 'Settings' })
+const HOST_PLUGINS_LABEL = Object.freeze({ zh: '插件', en: 'Plugins' })
 /**
  * The workspace row's session action is Host copy. Sessions are always created while the
  * interface is English, so this label and the workspace name below are the only Host copy the
@@ -150,7 +149,7 @@ async function setSidebarCollapsed(page, collapsed) {
 /** Locale changes apply live, so the captured session keeps its live REPL observation. */
 async function setLocale(page, rpc, locale) {
   await rpc('settings/update', { ns: 'locale', patch: { preference: locale } })
-  await page.getByRole('button', { name: HOST_SETTINGS_BUTTON[locale], exact: true }).first()
+  await page.getByText(HOST_PLUGINS_LABEL[locale], { exact: true }).first()
     .waitFor({ timeout: 20_000 })
 }
 
@@ -303,11 +302,15 @@ export async function main(argv = process.argv.slice(2)) {
       await setLocale(page, rpc, 'en')
       await page.getByText(WORKSPACE_NAME, { exact: true }).first().hover()
       await page.getByRole('button', { name: NEW_SESSION_ACTION, exact: true }).click()
+      // The old composer's input can still be visible while the workspace session opens.
+      await page.locator('.ptcPlusAuthorButton').waitFor({ timeout: 30_000 })
       await composer.waitFor({ timeout: 30_000 })
+      await settleVisual(page)
       await composer.fill(CAPTURE_PROMPTS[locale])
       await composer.press('Enter')
       await page.getByText(CAPTURE_REPLY, { exact: false }).first().waitFor({ timeout: 90_000 })
-      await page.locator('.ptcPlusTool').first().waitFor({ state: 'attached', timeout: 30_000 })
+      // A completed turn can leave its tool card unmounted inside a collapsed process.
+      await page.getByRole('tab', { name: 'REPL', exact: true }).waitFor({ timeout: 30_000 })
       await setLocale(page, rpc, locale)
       await page.getByText(CAPTURE_PROMPTS[locale], { exact: false }).first().waitFor({ timeout: 20_000 })
 

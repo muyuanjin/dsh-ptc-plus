@@ -33,15 +33,31 @@ export function apply(ctx) {
     if (waiter === undefined) probeCredits += 1
     else waiter()
   }
+  const originalInspect = new WeakMap()
   const service = { async invoke(method, args) {
     if (method === 'settings/update') {
       await ctx.settings.update(args.ns, args.patch)
     } else if (method === 'workspace/create') {
       await ctx.workspaceRegistry.create(args.request.path)
-    } else if (method === 'session/flush') {
+    } else if (method === 'session/flush' || method === 'session/cordis') {
       const agents = ctx.agents.list().filter(agent => agent.session.header.cwd === args.cwd)
       if (agents.length !== 1) throw new Error(`Expected one live session in ${args.cwd}, found ${agents.length}`)
-      await ctx.sessions.flush(agents[0].session)
+      const [agent] = agents
+      if (method === 'session/cordis') {
+        const tools = agent.ctx.get('tools')
+        const presets = agent.ctx.get('agentPresets')
+        if (!tools?.getRegistration || !presets?.inspectCompositions) return { ok: true, value: null }
+        const inspect = tools.getRegistration('cordis_inspect', agent)
+        if (!originalInspect.has(agent)) originalInspect.set(agent, inspect)
+        const skill = await agent.ctx.get('skills').get('dsh-doc', { scope: agent, cwd: args.cwd })
+        return { ok: true, value: {
+          builtIn: presets.inspectCompositions(agent.ctx).some(composition =>
+            composition.modules.some(row => row.moduleName === '@deepseek-ai/dsh-tool-cordis')),
+          inspect: inspect !== undefined, original: originalInspect.get(agent) === inspect,
+          provider: skill?.invocation.modelInvocable && skill.content.length > 0 ? skill.provider : null,
+        } }
+      }
+      await ctx.sessions.flush(agent.session)
     } else if (method === 'probe/arm') {
       probesArmed += 1
     } else if (method === 'probe/release') {
